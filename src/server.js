@@ -26,6 +26,15 @@ function rateLimiter(req, res, next) {
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
+// "trust proxy" : faut-il croire le header X-Forwarded-For pour connaître l'IP du client ?
+// Derrière un proxy (Nginx, load balancer), toutes les requêtes viennent de l'IP du proxy :
+// sans ce réglage, TOUS les clients partageraient le même compteur.
+// Valeur "loopback" : on ne croit X-Forwarded-For QUE si la connexion vient de 127.0.0.1/::1
+// (le proxy local, ou nos scripts de test). Un client distant ne peut donc pas falsifier son IP.
+// TRUST_PROXY=false désactive complètement (req.ip = IP réelle de la connexion TCP).
+const trustProxy = process.env.TRUST_PROXY ?? 'loopback';
+app.set('trust proxy', trustProxy === 'false' ? false : trustProxy);
+
 // 2) Middleware qui lit le corps des requêtes JSON (utile pour /api/login et /admin/rules).
 //    Après ce middleware, le JSON envoyé par le client est disponible dans req.body.
 app.use(express.json());

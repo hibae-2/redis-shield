@@ -137,7 +137,41 @@ Headers renvoyés : `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-R
 | GET / PUT | `/admin/rules` | Lire / modifier une règle `{"route":"/api/login","limit":5}` |
 | GET / PUT | `/admin/algorithm` | Lire / changer l'algorithme `{"algorithm":"sliding"}` |
 
-## 8. Structure du projet
+## 8. Tests de charge (Python)
+
+Le serveur doit être lancé (`npm start`). Chaque script remet les compteurs à zéro,
+envoie ses requêtes et affiche un verdict **CONFORME / NON CONFORME** (code de sortie 0 / 1).
+
+### Environnement Python
+
+Ubuntu interdit `pip install` global (PEP 668). Utiliser un environnement virtuel :
+
+```bash
+sudo apt install -y python3.14-venv        # une seule fois (fournit ensurepip)
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r tests/requirements.txt
+```
+
+Alternative sans venv : `sudo apt install python3-requests`.
+
+### Scripts
+
+| Script | Scénario | Résultat attendu |
+|---|---|---|
+| `python3 tests/normal.py` | 20 requêtes | 20 × 200, `Remaining` de 29 à 10 |
+| `python3 tests/burst.py` | 100 requêtes en parallèle | 30 × 200 + 70 × 429, temps moyen |
+| `python3 tests/reset.py` | 35 requêtes, attente 61 s, 1 requête | 30 × 200 + 5 × 429, puis 200 (TTL expiré) — ~65 s |
+| `python3 tests/multi_clients.py` | 3 IP via `X-Forwarded-For` (40 / 10 / 10 req.) | 10.0.0.1 bloquée, les 2 autres jamais |
+| `python3 tests/bruteforce.py` | 8 mots de passe faux + le bon | 5 × 401, bloqué en 429 dès la 6e tentative |
+
+Options : `BASE_URL=http://localhost:3100` pour cibler un autre serveur ;
+`burst.py --workers 20` (requêtes simultanées) ; `burst.py --delay 0.1` (envoi lent, pour le test de panne).
+
+`multi_clients.py` nécessite `TRUST_PROXY=loopback` (valeur par défaut) : le serveur n'accepte
+`X-Forwarded-For` que pour les connexions locales.
+
+## 9. Structure du projet
 
 ```
 redis-shield/
@@ -152,6 +186,7 @@ redis-shield/
 │   ├── services/rulesService.js          règles par route, algorithme actif
 │   └── utils/rateLimitResponse.js        headers X-RateLimit-* et réponse 429
 ├── scripts/init_redis.js                 initialisation des règles
+├── tests/                                scripts de test Python (common.py + 5 scénarios)
 ├── .env.example                          modèle de configuration (sans secret)
 └── package.json
 ```
