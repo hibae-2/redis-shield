@@ -9,6 +9,7 @@ require('dotenv').config({ quiet: true });
 
 const express = require('express');
 const { redis } = require('./redisClient');
+const apiRoutes = require('./routes/apiRoutes');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -30,6 +31,11 @@ app.get('/ping', async (req, res) => {
     res.status(503).json({ server: 'ok', redis: 'indisponible', error: err.message });
   }
 });
+
+// API protégée : toutes les routes de apiRoutes.js sont préfixées par /api
+// (router.get('/products') devient GET /api/products).
+// À l'étape 3, le middleware de rate limiting sera inséré ici, devant apiRoutes.
+app.use('/api', apiRoutes);
 
 // 4) Route inconnue => 404 en JSON (au lieu de la page HTML par défaut d'Express).
 app.use((req, res) => {
