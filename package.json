@@ -1,0 +1,26 @@
+{
+  "name": "redis-shield",
+  "version": "1.0.0",
+  "description": "P03 - Sécurisation d'API et limitation des requêtes (rate limiting) avec Redis",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "init-redis": "node scripts/init_redis.js"
+  },
+  "keywords": [
+    "redis",
+    "rate-limiting",
+    "express",
+    "nosql"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "ioredis": "^6.1.1"
+  }
+}

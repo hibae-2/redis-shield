@@ -1,0 +1,19 @@
+# Dépendances Node (réinstallées avec "npm install")
+node_modules/
+
+# Fichier de configuration local : peut contenir des secrets (mot de passe Redis)
+.env
+
+# Environnement virtuel Python (tests)
+.venv/
+__pycache__/
+*.pyc
+
+# Logs et fichiers système
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Dump Redis éventuel créé dans le dossier du projet
+dump.rdb
