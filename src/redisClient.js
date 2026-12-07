@@ -1,0 +1,74 @@
+// ============================================================
+// redisClient.js — Connexion unique à Redis (partagée par tout le projet)
+// ============================================================
+// On crée UNE seule connexion ioredis et on l'exporte.
+// Tous les fichiers qui font require('./redisClient') réutilisent la même :
+// pas de nouvelle connexion à chaque requête HTTP (ce serait très lent).
+
+const Redis = require('ioredis');
+
+// Lecture de la configuration depuis les variables d'environnement (.env).
+// Valeurs par défaut si une variable n'est pas définie.
+const host = process.env.REDIS_HOST || '127.0.0.1';
+const port = Number(process.env.REDIS_PORT) || 6379;
+// Mot de passe : utilisé seulement s'il est renseigné (chaîne vide => pas de mot de passe)
+const password = process.env.REDIS_PASSWORD || undefined;
+
+const redis = new Redis({
+  host,
+  port,
+  password,
+
+  // Si Redis ne répond pas, on ne réessaie la commande qu'UNE fois puis on
+  // renvoie une erreur. Sans ça, ioredis réessaie 20 fois et la requête HTTP
+  // resterait bloquée longtemps => impossible de faire du Fail-Open (étape 4).
+  maxRetriesPerRequest: 1,
+
+  // Quand Redis est déconnecté, ioredis met par défaut les commandes en file
+  // d'attente jusqu'à la reconnexion. On désactive ça : une commande envoyée
+  // pendant une panne échoue IMMÉDIATEMENT, et le middleware peut réagir tout de suite.
+  enableOfflineQueue: false,
+
+  // Stratégie de reconnexion : ioredis réessaie de se connecter en boucle.
+  // "times" = numéro de la tentative. On attend 200 ms, 400 ms… plafonné à 2 s.
+  // Ainsi, quand on relance Redis, l'application se reconnecte toute seule.
+  retryStrategy(times) {
+    return Math.min(times * 200, 2000);
+  },
+});
+
+// ---- Événements de connexion (pour savoir dans la console ce qui se passe) ----
+
+// Pour ne pas afficher la même erreur toutes les 2 s pendant une panne,
+// on mémorise si on a déjà signalé l'erreur.
+let errorAlreadyLogged = false;
+
+// "ready" : la connexion est établie et Redis accepte les commandes.
+redis.on('ready', () => {
+  errorAlreadyLogged = false;
+  console.log(`[Redis] Connecté à ${host}:${port}`);
+});
+
+// "error" : il FAUT écouter cet événement, sinon Node affiche
+// "Unhandled error event" à chaque tentative de reconnexion.
+redis.on('error', (err) => {
+  if (!errorAlreadyLogged) {
+    console.error(`[Redis] Erreur de connexion : ${err.message}`);
+    errorAlreadyLogged = true;
+  }
+});
+
+// "reconnecting" : ioredis tente de se reconnecter (après une coupure).
+redis.on('reconnecting', (delay) => {
+  if (!errorAlreadyLogged) {
+    console.warn(`[Redis] Reconnexion dans ${delay} ms...`);
+  }
+});
+
+// Petite fonction utilitaire : Redis est-il utilisable en ce moment ?
+// redis.status vaut "ready" quand tout va bien (sinon "connecting", "reconnecting", "end"...).
+function isRedisReady() {
+  return redis.status === 'ready';
+}
+
+module.exports = { redis, isRedisReady };
