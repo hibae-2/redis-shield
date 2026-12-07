@@ -2,89 +2,208 @@
 
 Projet P03 — Module « Bases de données NoSQL »
 
-Middleware de **rate limiting** basé sur Redis, placé devant une API REST Express :
-limite configurable par route (30 requêtes / minute par défaut), réponse **HTTP 429**
-avec `Retry-After`, réinitialisation automatique des compteurs par **TTL**.
+Redis Shield est un **middleware de rate limiting** basé sur Redis, placé devant une API REST
+Express. Il limite le nombre de requêtes **par adresse IP et par route** sur une période donnée
+(30 requêtes / minute par défaut, 5 pour `/api/login`), répond **HTTP 429** avec `Retry-After`
+en cas de dépassement, et laisse Redis **réinitialiser automatiquement** les compteurs grâce au TTL.
 
 ```
-Client Web  →  Middleware de sécurité (Express)  →  Redis (compteurs, TTL, règles)
-                         │
-                         └→  API REST protégée (/api/products, /api/data, /api/login)
+┌────────────┐    HTTP    ┌──────────────────────────┐   commandes   ┌──────────────────────────────┐
+│ Client Web │ ─────────▶ │ Middleware de sécurité   │ ────────────▶ │ Redis (base 1)               │
+│ (curl, py, │            │ (Express : rateLimiter)  │ ◀──────────── │ compteurs + TTL, règles,     │
+│ dashboard) │ ◀───────── │   429 si limite dépassée │               │ statistiques                 │
+└────────────┘            └────────────┬─────────────┘               └──────────────────────────────┘
+                                       │ next() si autorisé
+                                       ▼
+                          ┌──────────────────────────┐
+                          │ API REST protégée        │
+                          │ /api/products /api/data  │
+                          │ /api/login               │
+                          └──────────────────────────┘
 ```
 
-> 🚧 README en cours de rédaction : les sections Tests, Dashboard et Test de panne
-> seront complétées aux étapes suivantes.
+**Fonctionnalités**
+
+- Limitation **fenêtre fixe** (String + `INCR` / `EXPIRE` / `TTL`) et **fenêtre glissante** en bonus
+  (Sorted Set + `ZADD` / `ZREMRANGEBYSCORE` / `ZCARD`), algorithme modifiable à chaud
+- Règles **par route** stockées dans Redis (Hash `rules:routes`), modifiables **sans redémarrer**
+- Headers `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, `Retry-After`
+- Mode **Fail-Open** : si Redis tombe, l'API reste disponible (avec alerte)
+- Statistiques globales, routes d'administration et **dashboard web** temps réel
+- 5 scripts de **tests Python** avec verdict automatique + test de panne
+
+**Documentation complémentaire**
+
+| Document | Contenu |
+|---|---|
+| [`docs/redis-keys.md`](docs/redis-keys.md) | Modèle de données Redis : chaque clé, type, commandes, TTL, justification |
+| [`docs/test-panne.md`](docs/test-panne.md) | Procédure et résultats du test de panne (Fail-Open) |
+| [`docs/conformite.md`](docs/conformite.md) | Exigences du sujet → fichier / test qui les prouve |
+
+---
+
+## Sommaire
+
+1. [Prérequis](#1-prérequis-windows--wsl2-ubuntu-sans-docker)
+2. [Installation](#2-installation)
+3. [Configuration](#3-configuration-env)
+4. [Mot de passe Redis (optionnel)](#4-mot-de-passe-redis-optionnel)
+5. [Initialisation de la base](#5-initialisation-de-la-base)
+6. [Lancement](#6-lancement)
+7. [Routes de l'API](#7-routes)
+8. [Dashboard](#8-dashboard)
+9. [Vérifier les données dans Redis](#9-vérifier-les-données-dans-redis-redis-cli--n-1)
+10. [Tests](#10-tests)
+11. [Test de panne](#11-test-de-panne-fail-open)
+12. [Dépannage](#12-dépannage)
+13. [Structure du projet](#13-structure-du-projet)
 
 ---
 
 ## 1. Prérequis (Windows + WSL2 Ubuntu, sans Docker)
 
+Le projet s'exécute **entièrement dans Ubuntu (WSL2)**, avec un Redis installé **nativement**.
+**Aucun Docker** n'est utilisé.
+
 | Outil | Version testée | Vérification |
 |---|---|---|
-| Redis (installé avec apt) | 8.0.5 | `redis-cli ping` → `PONG` |
-| Node.js / npm | 22 / 9 | `node -v` |
+| Redis | 8.0.5 | `redis-cli ping` → `PONG` |
+| Node.js | 22 | `node -v` |
+| npm | 9 | `npm -v` |
 | Python | 3.14 | `python3 --version` |
 | Git | 2.x | `git --version` |
 
-Installation et démarrage de Redis dans Ubuntu (WSL) :
+### Installer Redis dans Ubuntu (WSL)
 
 ```bash
-sudo apt update && sudo apt install -y redis-server
-sudo service redis-server start
-redis-cli ping            # PONG
+sudo apt update
+sudo apt install -y redis-server
+sudo service redis-server start        # WSL n'utilise pas toujours systemd : "service" fonctionne partout
+redis-cli ping                         # → PONG
 ```
+
+> Redis ne démarre pas automatiquement à l'ouverture de WSL : relancer
+> `sudo service redis-server start` après chaque redémarrage de Windows.
+
+### Installer Node.js (si absent)
+
+```bash
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs
+```
+
+### Python pour les tests
+
+Ubuntu interdit `pip install` en dehors d'un environnement virtuel (PEP 668). Deux possibilités :
+
+```bash
+# Option 1 (recommandée) : environnement virtuel
+sudo apt install -y python3-venv          # ou python3.14-venv selon la version
+python3 -m venv .venv                     # à lancer dans le dossier du projet
+source .venv/bin/activate
+pip install -r tests/requirements.txt     # installe "requests"
+
+# Option 2 : paquet système
+sudo apt install -y python3-requests
+```
+
+---
 
 ## 2. Installation
 
 ```bash
 git clone <url-du-depot> redis-shield
 cd redis-shield
-npm install
-cp .env.example .env      # puis adapter les valeurs si besoin
+npm install                    # installe express, ioredis, dotenv
+cp .env.example .env           # crée la configuration locale (jamais versionnée)
 ```
+
+---
 
 ## 3. Configuration (`.env`)
 
-| Variable | Défaut | Rôle |
+Toute la configuration est lue dans `.env` (chargé par `dotenv`). **Aucun secret n'est écrit dans le
+code.** `.env` est exclu de Git par `.gitignore` ; seul `.env.example` (sans secret) est versionné.
+
+| Variable | Valeur par défaut | Rôle |
 |---|---|---|
 | `PORT` | `3000` | Port du serveur Express |
 | `REDIS_HOST` | `127.0.0.1` | Adresse de Redis |
 | `REDIS_PORT` | `6379` | Port de Redis |
-| `REDIS_PASSWORD` | *(vide)* | Mot de passe Redis (`requirepass`), vide si aucun |
-| `REDIS_DB` | `1` | **Numéro de base Redis utilisé par le projet** (voir ci-dessous) |
-| `RATE_LIMIT_DEFAULT` | `30` | Limite appliquée à une route sans règle dans `rules:routes` |
-| `RATE_LIMIT_WINDOW` | `60` | Durée de la fenêtre en secondes |
+| `REDIS_PASSWORD` | *(vide)* | Mot de passe Redis (`requirepass`) ; vide = pas de mot de passe |
+| `REDIS_DB` | `1` | Numéro de base Redis dédiée au projet (voir ci-dessous) |
+| `RATE_LIMIT_DEFAULT` | `30` | Limite d'une route sans règle dans `rules:routes` |
+| `RATE_LIMIT_WINDOW` | `60` | Durée de la fenêtre, en secondes |
 | `RATE_LIMIT_ALGORITHM` | `fixed` | `fixed` (fenêtre fixe) ou `sliding` (fenêtre glissante) |
-| `DEMO_USERNAME` / `DEMO_PASSWORD` | — | Compte fictif de démonstration pour `/api/login` |
-
-Le fichier `.env` n'est **jamais** versionné (il est dans `.gitignore`) ; seul `.env.example`
-(sans aucun secret) l'est.
+| `DEMO_USERNAME` / `DEMO_PASSWORD` | `demo` / `changez-moi` | Compte **fictif** pour `/api/login` |
+| `TRUST_PROXY` | `loopback` | `X-Forwarded-For` accepté seulement depuis la machine locale ; `false` = jamais |
 
 ### Base Redis dédiée (`REDIS_DB=1`)
 
-Une instance Redis contient 16 bases numérotées de 0 à 15, totalement séparées.
-`redis-cli` et la plupart des outils utilisent la **base 0** par défaut : elle contient
-souvent les données d'autres projets. Redis Shield utilise donc la **base 1** :
+Une instance Redis contient 16 bases indépendantes (0 à 15). La base 0, utilisée par défaut par
+`redis-cli` et la plupart des outils, contient souvent les données d'autres projets.
+Redis Shield travaille dans la **base 1** : ses opérations (dont le reset par `SCAN` + `DEL`) ne
+peuvent jamais toucher aux autres bases. ioredis envoie `SELECT 1` à chaque connexion et reconnexion.
+Une valeur non entière de `REDIS_DB` empêche le serveur de démarrer (plutôt que d'écrire dans la
+mauvaise base).
 
-- les commandes du projet (`SCAN`, `DEL`, reset…) ne peuvent pas toucher aux données des autres bases ;
-- `redis-cli -n 1 DBSIZE` ne compte que les clés du projet.
+---
 
-ioredis envoie automatiquement `SELECT 1` à chaque connexion et reconnexion.
+## 4. Mot de passe Redis (optionnel)
 
-## 4. Initialisation de la base
+Par défaut, le Redis installé par apt n'a pas de mot de passe et n'écoute que sur `127.0.0.1`.
+Pour en activer un :
+
+```bash
+# 1. Définir le mot de passe dans la configuration de Redis
+sudo nano /etc/redis/redis.conf
+#    → décommenter / ajouter la ligne :   requirepass UnMotDePasseSolide
+sudo service redis-server restart
+
+# 2. Le renseigner dans .env (jamais dans le code)
+REDIS_PASSWORD=UnMotDePasseSolide
+
+# 3. redis-cli : passer le mot de passe par variable d'environnement
+#    (évite qu'il apparaisse dans la liste des processus et l'historique)
+export REDISCLI_AUTH=UnMotDePasseSolide
+redis-cli -n 1 ping                       # → PONG
+```
+
+Le serveur transmet `REDIS_PASSWORD` à ioredis (commande `AUTH` à chaque connexion).
+Mot de passe absent ou faux → erreur `NOAUTH` / `WRONGPASS` dans la console et passage en Fail-Open.
+
+---
+
+## 5. Initialisation de la base
 
 ```bash
 npm run init-redis
 ```
 
-Écrit les règles par défaut dans le Hash `rules:routes` de la base 1 :
-`/api/products = 30`, `/api/data = 30`, `/api/login = 5`.
-Le script peut être relancé à tout moment pour revenir aux valeurs par défaut.
+Écrit les règles par défaut dans le Hash `rules:routes` (base 1) et les affiche :
 
-## 5. Lancement
+```
+[Redis] Connecté à 127.0.0.1:6379 (base 1)
+[Init] Règles écrites dans rules:routes (base Redis 1) :
+┌───────────────┬────────┐
+│ /api/products │ '30'   │
+│ /api/data     │ '30'   │
+│ /api/login    │ '5'    │
+└───────────────┴────────┘
+```
+
+Le script **remet** les valeurs par défaut (`HSET`) : à relancer pour annuler des modifications.
+De plus, à chaque connexion à Redis, le serveur **recrée les règles manquantes** avec `HSETNX`
+(sans écraser une règle modifiée) : le projet fonctionne même si on oublie cette étape ou si Redis
+perd ses données.
+
+---
+
+## 6. Lancement
 
 ```bash
-npm start          # ou : npm run dev (redémarre automatiquement à chaque modification)
+npm start            # production
+npm run dev          # développement : redémarre à chaque modification de src/ (node --watch)
 ```
 
 Console attendue :
@@ -94,105 +213,233 @@ Console attendue :
 [Redis] Connecté à 127.0.0.1:6379 (base 1)
 ```
 
-## 6. Vérifier les données dans Redis (`redis-cli -n 1`)
-
-L'option `-n 1` indique à `redis-cli` d'utiliser la base 1. **Sans `-n 1`, vous êtes dans la
-base 0 et ne verrez pas les clés du projet.**
+Vérification rapide :
 
 ```bash
-redis-cli -n 1 DBSIZE                                  # nombre de clés du projet
-redis-cli -n 1 --scan --pattern '*'                    # liste des clés (SCAN, non bloquant)
-redis-cli -n 1 HGETALL rules:routes                    # règles par route
-redis-cli -n 1 HGETALL stats:global                    # total / allowed / blocked
-redis-cli -n 1 GET "ratelimit:ip:127.0.0.1:/api/products"
-redis-cli -n 1 TTL "ratelimit:ip:127.0.0.1:/api/products"
-redis-cli -n 1 ZRANGE "slidingwindow:ip:127.0.0.1:/api/data" 0 -1 WITHSCORES
-redis-cli -n 1 MONITOR                                 # commandes en direct (toutes bases ; Ctrl+C)
+curl -i localhost:3000/admin/health      # 200 {"status":"ok", ... "reply":"PONG"}
+curl -i localhost:3000/api/products      # 200 + headers X-RateLimit-*
 ```
 
-En mode interactif : `redis-cli -n 1`, ou `redis-cli` puis `SELECT 1` (l'invite devient `127.0.0.1:6379[1]>`).
+---
 
 ## 7. Routes
 
 ### API protégée (soumise au rate limiting)
 
-| Méthode | Route | Description |
+| Méthode | Route | Description | Codes |
+|---|---|---|---|
+| GET | `/api/products` | 5 produits fictifs ; `?category=audio` pour filtrer | 200, 400 (catégorie inconnue), 429 |
+| GET | `/api/products/:id` | Un produit | 200, 400 (id non entier), 404, 429 |
+| GET | `/api/data` | Mesures fictives (température, humidité) | 200, 429 |
+| POST | `/api/login` | Corps `{"username":"demo","password":"..."}` | 200, 400 (champs manquants), 401, 429 |
+
+Toutes les URL d'une même route partagent un compteur (`/api/products/2` compte pour `/api/products`).
+
+Headers de chaque réponse :
+
+| Header | Exemple | Signification |
 |---|---|---|
-| GET | `/api/products` | Produits fictifs (`?category=audio` pour filtrer) |
-| GET | `/api/products/:id` | Un produit (400 si id invalide, 404 si inexistant) |
-| GET | `/api/data` | Mesures fictives |
-| POST | `/api/login` | `{"username","password"}` → 400 / 401 / 200 |
+| `X-RateLimit-Limit` | `30` | Limite de la route |
+| `X-RateLimit-Remaining` | `12` | Requêtes encore autorisées |
+| `X-RateLimit-Reset` | `41` | Secondes avant libération |
+| `X-RateLimit-Algorithm` | `fixed` | Algorithme utilisé |
+| `Retry-After` | `41` | (sur les 429) secondes à attendre |
+| `X-RateLimit-Status` | `fail-open` | (si Redis est indisponible) requête non limitée |
 
-Headers renvoyés : `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`,
-`X-RateLimit-Algorithm`, et `Retry-After` en cas de 429.
+Exemple de réponse bloquée :
 
-### Administration
-
-| Méthode | Route | Description |
-|---|---|---|
-| GET | `/admin/health` | État de Redis (`PING`), 503 si indisponible |
-| GET | `/admin/stats` | Statistiques globales |
-| GET | `/admin/clients` | Compteurs actifs par IP et route |
-| POST | `/admin/reset?scope=all\|counters\|stats` | Remise à zéro (`SCAN` + `DEL`) |
-| GET / PUT | `/admin/rules` | Lire / modifier une règle `{"route":"/api/login","limit":5}` |
-| GET / PUT | `/admin/algorithm` | Lire / changer l'algorithme `{"algorithm":"sliding"}` |
-
-## 8. Tests de charge (Python)
-
-Le serveur doit être lancé (`npm start`). Chaque script remet les compteurs à zéro,
-envoie ses requêtes et affiche un verdict **CONFORME / NON CONFORME** (code de sortie 0 / 1).
-
-### Environnement Python
-
-Ubuntu interdit `pip install` global (PEP 668). Utiliser un environnement virtuel :
-
-```bash
-sudo apt install -y python3.14-venv        # une seule fois (fournit ensurepip)
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r tests/requirements.txt
+```
+HTTP/1.1 429 Too Many Requests
+X-RateLimit-Limit: 30
+X-RateLimit-Remaining: 0
+Retry-After: 59
+{"error":"Too Many Requests","message":"Limite de 30 requêtes dépassée pour /api/products. Réessayez dans 59 s.","retryAfter":59}
 ```
 
-Alternative sans venv : `sudo apt install python3-requests`.
+### Administration (non limitée, utilisée par le dashboard)
 
-### Scripts
-
-| Script | Scénario | Résultat attendu |
+| Méthode | Route | Description |
 |---|---|---|
-| `python3 tests/normal.py` | 20 requêtes | 20 × 200, `Remaining` de 29 à 10 |
-| `python3 tests/burst.py` | 100 requêtes en parallèle | 30 × 200 + 70 × 429, temps moyen |
-| `python3 tests/reset.py` | 35 requêtes, attente 61 s, 1 requête | 30 × 200 + 5 × 429, puis 200 (TTL expiré) — ~65 s |
-| `python3 tests/multi_clients.py` | 3 IP via `X-Forwarded-For` (40 / 10 / 10 req.) | 10.0.0.1 bloquée, les 2 autres jamais |
-| `python3 tests/bruteforce.py` | 8 mots de passe faux + le bon | 5 × 401, bloqué en 429 dès la 6e tentative |
+| GET | `/admin/health` | État de Redis (`PING` + latence) ; **503** si indisponible |
+| GET | `/admin/stats` | `total`, `allowed`, `blocked`, `blockedRate` |
+| GET | `/admin/clients` | Compteurs actifs : IP, route, algorithme, compteur, limite, restant, TTL |
+| POST | `/admin/reset?scope=all\|counters\|stats` | Remise à zéro (`SCAN` + `DEL`), règles conservées |
+| GET | `/admin/rules` | Règles par route |
+| PUT | `/admin/rules` | `{"route":"/api/login","limit":5}` — route `/api/<nom>`, limite entière 1 à 10000 |
+| GET | `/admin/algorithm` | Algorithme actif |
+| PUT | `/admin/algorithm` | `{"algorithm":"sliding"}` ou `"fixed"` |
 
-Options : `BASE_URL=http://localhost:3100` pour cibler un autre serveur ;
-`burst.py --workers 20` (requêtes simultanées) ; `burst.py --delay 0.1` (envoi lent, pour le test de panne).
+Exemples :
 
-### Test de panne (Fail-Open)
+```bash
+curl -s localhost:3000/admin/stats
+curl -s -X PUT -H "Content-Type: application/json" -d '{"route":"/api/login","limit":3}' localhost:3000/admin/rules
+curl -s -X PUT -H "Content-Type: application/json" -d '{"algorithm":"sliding"}' localhost:3000/admin/algorithm
+curl -s -X POST "localhost:3000/admin/reset?scope=counters"
+```
 
-Procédure complète et résultats : [`docs/test-panne.md`](docs/test-panne.md).
-Version automatique, sans sudo et sans toucher au Redis principal : `bash tests/panne_demo.sh`.
+> Les routes `/admin` ne sont pas authentifiées : c'est une limite assumée du prototype (voir rapport).
 
-`multi_clients.py` nécessite `TRUST_PROXY=loopback` (valeur par défaut) : le serveur n'accepte
-`X-Forwarded-For` que pour les connexions locales.
+---
 
-## 9. Structure du projet
+## 8. Dashboard
+
+Ouvrir **http://localhost:3000** dans le navigateur (Windows ou WSL ; WSL2 transmet `localhost`).
+
+- cartes **Total / Acceptées / Bloquées / Taux de blocage** (`stats:global`) ;
+- **tableau des clients** : IP, route, algorithme, compteur, limite, restant, TTL, état (ligne rouge si bloqué) ;
+- **édition des règles** par route et ajout d'une nouvelle route ;
+- bouton **Reset** (avec confirmation) ; choix de l'**algorithme** ;
+- **bannière rouge** si Redis est hors ligne (ou si le serveur est injoignable) ;
+- rafraîchissement automatique toutes les **2 secondes** (polling).
+
+---
+
+## 9. Vérifier les données dans Redis (`redis-cli -n 1`)
+
+L'option `-n 1` sélectionne la base 1. **Sans `-n 1`, on est dans la base 0 et on ne voit pas les
+clés du projet.**
+
+```bash
+redis-cli -n 1 DBSIZE                                         # nombre de clés du projet
+redis-cli -n 1 --scan --pattern '*'                           # liste des clés (SCAN, non bloquant)
+redis-cli -n 1 HGETALL rules:routes                           # règles
+redis-cli -n 1 HGETALL stats:global                           # statistiques
+redis-cli -n 1 GET "ratelimit:ip:127.0.0.1:/api/products"     # compteur fenêtre fixe
+redis-cli -n 1 TTL "ratelimit:ip:127.0.0.1:/api/products"     # secondes restantes (-2 = expirée)
+redis-cli -n 1 ZRANGE "slidingwindow:ip:127.0.0.1:/api/products" 0 -1 WITHSCORES
+redis-cli -n 1 HSET rules:routes /api/login 3                 # modifier une règle à chaud
+redis-cli MONITOR                                             # toutes les commandes en direct (Ctrl+C)
+redis-cli INFO keyspace                                       # nombre de clés par base
+```
+
+Mode interactif : `redis-cli -n 1` (l'invite affiche `127.0.0.1:6379[1]>`), ou `SELECT 1`.
+Le détail de chaque clé est dans [`docs/redis-keys.md`](docs/redis-keys.md).
+
+---
+
+## 10. Tests
+
+Le serveur doit tourner (`npm start`). Chaque script vérifie le serveur, **remet les compteurs à
+zéro**, lit la limite réelle dans Redis, envoie ses requêtes puis affiche un récapitulatif coloré et un
+verdict **CONFORME / NON CONFORME** (code de sortie 0 / 1 ; 2 si le serveur est injoignable).
+
+```bash
+source .venv/bin/activate         # si vous utilisez le venv
+```
+
+| Commande | Scénario | Résultat attendu |
+|---|---|---|
+| `python3 tests/normal.py` | 20 requêtes séquentielles sur `/api/products` | 20 × 200 ; `Remaining` décroît de 29 à 10 |
+| `python3 tests/burst.py` | 100 requêtes **en parallèle** (10 threads) | **30 × 200 + 70 × 429**, `Retry-After` présent, temps moyen affiché |
+| `python3 tests/reset.py` | 35 requêtes, attente 61 s, 1 requête (≈ 65 s) | 30 × 200 + 5 × 429 ; toujours 429 juste après ; **200 après 61 s** avec `Remaining = 29` |
+| `python3 tests/multi_clients.py` | 3 IP via `X-Forwarded-For` : 40 / 10 / 10 requêtes simultanées | 10.0.0.1 : 30 × 200 + 10 × 429 ; 10.0.0.2 et .3 : 10 × 200 ; 3 compteurs distincts dans Redis |
+| `python3 tests/bruteforce.py` | 8 mots de passe faux puis le bon sur `/api/login` | 5 × 401, **429 dès la 6e tentative**, le bon mot de passe est lui aussi refusé (429) |
+| `bash tests/panne_demo.sh` | Rafale avec coupure de Redis (voir § 11) | 0 erreur ; requêtes en Fail-Open pendant la panne ; reprise automatique |
+
+Options :
+
+```bash
+BASE_URL=http://localhost:3100 python3 tests/normal.py   # cibler un autre serveur
+python3 tests/burst.py --workers 20                        # 20 requêtes simultanées
+python3 tests/burst.py --delay 0.1                         # envoi lent (≈ 10 s), pour le test de panne
+```
+
+Dans `burst.py`, la séquence affichée (`.` = 200, `x` = 429, `o` = Fail-Open, `E` = erreur) montre
+quelques `x` intercalés : les requêtes parallèles arrivent dans le désordre, mais le total reste
+exactement 30 / 70, preuve de l'atomicité de `INCR`.
+
+`multi_clients.py` nécessite `TRUST_PROXY=loopback` (valeur par défaut).
+
+---
+
+## 11. Test de panne (Fail-Open)
+
+Objectif : prouver que l'API reste disponible si Redis tombe, et que la limitation reprend seule.
+
+**Version automatique** (sans sudo, ne touche ni au Redis principal ni au serveur de dev) :
+
+```bash
+bash tests/panne_demo.sh
+```
+
+Lance un Redis temporaire (port 6390) et un serveur (port 3100), exécute `burst.py --delay 0.1`,
+coupe Redis à t = 3 s et le relance à t = 6 s. Résultat attendu :
+
+```
+Séquence  : ..........................ooooooooooooooooooooooooooooooooooooooooo..............................xxx
+Erreurs (autres codes)  : 0
+██ VERDICT : CONFORME ██ (mode Fail-Open)
+```
+
+**Version manuelle** (panne réelle du service) :
+
+```bash
+npm start                                   # terminal 1 (+ dashboard ouvert)
+python3 tests/burst.py --delay 0.1          # terminal 2
+sudo service redis-server stop              # terminal 3, ~3 s après : bannière rouge, logs FAIL-OPEN
+sudo service redis-server start             # ~3 s après : "[Redis] Connecté ... (base 1)", bannière disparaît
+```
+
+Procédure détaillée, résultats commentés et effet de la persistance RDB :
+[`docs/test-panne.md`](docs/test-panne.md).
+
+---
+
+## 12. Dépannage
+
+| Symptôme | Cause / solution |
+|---|---|
+| `[Redis] Erreur de connexion : connect ECONNREFUSED 127.0.0.1:6379` | Redis n'est pas démarré : `sudo service redis-server start` |
+| `Impossible de démarrer sur le port 3000 : EADDRINUSE` | Un autre serveur tourne déjà (souvent un `npm run dev` oublié) : Ctrl+C, ou changer `PORT` |
+| `NOAUTH Authentication required` / `WRONGPASS` | Redis a un mot de passe : renseigner `REDIS_PASSWORD` dans `.env` |
+| `REDIS_DB invalide` au démarrage | `REDIS_DB` doit être un entier (ex. `1`) |
+| `redis-cli GET ...` renvoie `(nil)` alors que le dashboard affiche des données | Oubli de `-n 1` : on interroge la base 0 |
+| `ensurepip is not available` à la création du venv | `sudo apt install python3-venv` (ou `python3.14-venv`) |
+| `ModuleNotFoundError: No module named 'requests'` | Activer le venv (`source .venv/bin/activate`) ou `sudo apt install python3-requests` |
+| Un test échoue juste après un autre | Chaque script remet les compteurs à zéro ; vérifier qu'une règle n'a pas été modifiée (`npm run init-redis`) |
+| Modification du `.env` sans effet | `node --watch` ne surveille pas `.env` : redémarrer le serveur (Ctrl+C puis `npm run dev`) |
+
+---
+
+## 13. Structure du projet
 
 ```
 redis-shield/
 ├── src/
-│   ├── server.js                         point d'entrée Express
-│   ├── redisClient.js                    connexion ioredis unique (base REDIS_DB)
-│   ├── middleware/rateLimiter.js         fenêtre fixe + Fail-Open
-│   ├── middleware/slidingWindowLimiter.js fenêtre glissante (bonus)
-│   ├── routes/apiRoutes.js               API protégée
-│   ├── routes/adminRoutes.js             routes d'administration
-│   ├── services/metricsService.js        statistiques, clients, reset
-│   ├── services/rulesService.js          règles par route, algorithme actif
-│   └── utils/rateLimitResponse.js        headers X-RateLimit-* et réponse 429
-├── scripts/init_redis.js                 initialisation des règles
-├── tests/                                scripts de test Python (common.py + 5 scénarios) + panne_demo.sh
-├── docs/test-panne.md                    procédure et résultats du test de panne
-├── .env.example                          modèle de configuration (sans secret)
-└── package.json
+│   ├── server.js                          point d'entrée Express (static, /admin, /api, erreurs)
+│   ├── redisClient.js                     connexion ioredis unique (base REDIS_DB, fail-fast, reconnexion)
+│   ├── middleware/
+│   │   ├── rateLimiter.js                 fenêtre fixe (INCR/EXPIRE/TTL) + Fail-Open + IP/route
+│   │   └── slidingWindowLimiter.js        fenêtre glissante (Sorted Set) — bonus
+│   ├── routes/
+│   │   ├── apiRoutes.js                   API protégée (données fictives, validation)
+│   │   └── adminRoutes.js                 health, stats, clients, reset, rules, algorithm
+│   ├── services/
+│   │   ├── metricsService.js              statistiques (MULTI/HINCRBY), clients (SCAN + pipeline), reset
+│   │   └── rulesService.js                règles par route (Hash), HSETNX au démarrage, algorithme actif
+│   └── utils/rateLimitResponse.js         headers X-RateLimit-* et réponse 429
+├── public/
+│   ├── index.html                         dashboard
+│   └── dashboard.js                       polling 2 s, rendu (textContent), actions admin
+├── scripts/init_redis.js                  initialisation des règles par défaut
+├── tests/
+│   ├── common.py                          fonctions partagées (couleurs, reset, verdict)
+│   ├── normal.py  burst.py  reset.py  multi_clients.py  bruteforce.py
+│   ├── panne_demo.sh                      test de panne automatique
+│   └── requirements.txt
+├── docs/
+│   ├── redis-keys.md                      modèle de données Redis
+│   ├── test-panne.md                      procédure et résultats du test de panne
+│   ├── conformite.md                      checklist des exigences
+│   ├── rapport-brouillon.md               brouillon du rapport technique
+│   └── soutenance.md                      plan des diapositives, démonstration, questions
+├── .env.example                           modèle de configuration (sans secret)
+├── .gitignore                             exclut .env, node_modules, .venv
+├── package.json / package-lock.json
+└── README.md
 ```
+
+## Licence
+
+Projet pédagogique — données entièrement fictives.
