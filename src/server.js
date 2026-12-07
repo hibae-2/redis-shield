@@ -7,6 +7,7 @@
 //    quiet: true => évite le message d'information affiché par dotenv.
 require('dotenv').config({ quiet: true });
 
+const path = require('path');
 const express = require('express');
 const apiRoutes = require('./routes/apiRoutes');
 const adminRoutes = require('./routes/adminRoutes');
@@ -38,6 +39,11 @@ app.set('trust proxy', trustProxy === 'false' ? false : trustProxy);
 // 2) Middleware qui lit le corps des requêtes JSON (utile pour /api/login et /admin/rules).
 //    Après ce middleware, le JSON envoyé par le client est disponible dans req.body.
 app.use(express.json());
+
+// Dashboard : express.static sert les fichiers du dossier public/ tels quels.
+// GET / renvoie public/index.html, GET /dashboard.js renvoie public/dashboard.js.
+// path.join(__dirname, ...) : chemin absolu, fonctionne quel que soit le dossier de lancement.
+app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // 3) Routes d'administration (stats, clients, reset, rules, health).
 //    Montées sous /admin, donc PAS soumises au rate limiter.

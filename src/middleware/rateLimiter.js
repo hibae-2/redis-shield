@@ -13,6 +13,7 @@
 // Mode FAIL-OPEN : si Redis est indisponible, on laisse passer la requête
 // (avec un avertissement console) au lieu de bloquer toute l'API.
 
+const net = require('net'); // module Node intégré : net.isIP() valide une adresse IP
 const { redis, isRedisReady } = require('../redisClient');
 const { setRateLimitHeaders, sendTooManyRequests } = require('../utils/rateLimitResponse');
 const { getLimitForRoute } = require('../services/rulesService');
@@ -29,6 +30,12 @@ const WINDOW_SECONDS = Number(process.env.RATE_LIMIT_WINDOW) || 60; // durée de
  */
 function getClientIp(req) {
   let ip = req.ip || 'unknown';
+  // Validation : req.ip peut venir du header X-Forwarded-For, écrit librement par le client.
+  // Si ce n'est pas une vraie adresse IP (ex. "<script>..."), on l'ignore et on prend
+  // l'adresse réelle de la connexion TCP (impossible à falsifier).
+  if (net.isIP(ip) === 0) {
+    ip = req.socket.remoteAddress || 'unknown';
+  }
   if (ip.startsWith('::ffff:')) ip = ip.slice(7);
   if (ip === '::1') ip = '127.0.0.1';
   return ip;
