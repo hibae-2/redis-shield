@@ -7,7 +7,7 @@
 
 require('dotenv').config({ quiet: true });
 
-const { redis } = require('../src/redisClient');
+const { redis, db } = require('../src/redisClient');
 const { RULES_KEY, DEFAULT_RULES } = require('../src/services/rulesService');
 
 /**
@@ -32,7 +32,7 @@ async function main() {
   // HSET avec plusieurs champs d'un coup : écrit les 3 règles en UNE commande.
   // Équivalent redis-cli : HSET rules:routes /api/products 30 /api/data 30 /api/login 5
   await redis.hset(RULES_KEY, DEFAULT_RULES);
-  console.log(`[Init] Règles écrites dans ${RULES_KEY} :`);
+  console.log(`[Init] Règles écrites dans ${RULES_KEY} (base Redis ${db}) :`);
 
   // Relecture pour vérifier ce qui est réellement stocké dans Redis
   const stored = await redis.hgetall(RULES_KEY);

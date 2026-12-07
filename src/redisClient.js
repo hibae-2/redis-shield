@@ -14,10 +14,24 @@ const port = Number(process.env.REDIS_PORT) || 6379;
 // Mot de passe : utilisé seulement s'il est renseigné (chaîne vide => pas de mot de passe)
 const password = process.env.REDIS_PASSWORD || undefined;
 
+// Numéro de base Redis (0 à 15 par défaut). Redis Shield utilise sa propre base
+// (1) pour ne jamais mélanger ses clés avec celles d'autres projets (base 0).
+// Validation : un entier positif, sinon on arrête tout de suite avec un message clair
+// (mieux vaut refuser de démarrer que d'écrire dans la mauvaise base).
+const dbRaw = process.env.REDIS_DB ?? '0';
+if (!/^\d+$/.test(dbRaw)) {
+  throw new Error(`REDIS_DB invalide ("${dbRaw}") : un entier est attendu, ex. REDIS_DB=1`);
+}
+const db = Number(dbRaw);
+
 const redis = new Redis({
   host,
   port,
   password,
+
+  // SELECT <db> : ioredis envoie cette commande automatiquement à chaque
+  // (re)connexion, donc même après une panne on reste dans la bonne base.
+  db,
 
   // Si Redis ne répond pas, on ne réessaie la commande qu'UNE fois puis on
   // renvoie une erreur. Sans ça, ioredis réessaie 20 fois et la requête HTTP
@@ -51,7 +65,7 @@ let errorAlreadyLogged = false;
 // "ready" : la connexion est établie et Redis accepte les commandes.
 redis.on('ready', () => {
   errorAlreadyLogged = false;
-  console.log(`[Redis] Connecté à ${host}:${port}`);
+  console.log(`[Redis] Connecté à ${host}:${port} (base ${db})`);
 });
 
 // "error" : il FAUT écouter cet événement, sinon Node affiche
@@ -76,4 +90,4 @@ function isRedisReady() {
   return redis.status === 'ready';
 }
 
-module.exports = { redis, isRedisReady };
+module.exports = { redis, isRedisReady, db };
