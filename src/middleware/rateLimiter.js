@@ -15,9 +15,9 @@
 
 const { redis, isRedisReady } = require('../redisClient');
 const { setRateLimitHeaders, sendTooManyRequests } = require('../utils/rateLimitResponse');
+const { getLimitForRoute } = require('../services/rulesService');
 
-// Configuration lue dans .env (valeurs par défaut si absentes)
-const DEFAULT_LIMIT = Number(process.env.RATE_LIMIT_DEFAULT) || 30; // requêtes max par fenêtre
+// Durée de la fenêtre lue dans .env (la LIMITE, elle, est lue dans Redis : rules:routes)
 const WINDOW_SECONDS = Number(process.env.RATE_LIMIT_WINDOW) || 60; // durée de la fenêtre
 
 /**
@@ -62,7 +62,6 @@ async function fixedWindowLimiter(req, res, next) {
   const ip = getClientIp(req);
   const route = getRouteKey(req);
   const key = `ratelimit:ip:${ip}:${route}`;
-  const limit = DEFAULT_LIMIT; // étape 5 : la limite sera lue dans le Hash rules:routes
 
   // Vérification rapide : si ioredis sait déjà que la connexion est coupée,
   // inutile d'envoyer des commandes, on passe directement en Fail-Open.
@@ -70,12 +69,17 @@ async function fixedWindowLimiter(req, res, next) {
     return failOpen(req, res, next, route, `statut ${redis.status}`);
   }
 
+  let limit;
   let count;
   let ttl;
 
   // try/catch : toute erreur Redis (connexion coupée pendant la requête,
   // délai dépassé...) est attrapée ici au lieu de produire une erreur 500.
   try {
+    // ---- 0) HGET rules:routes <route> : limite de CETTE route, lue à chaque requête ----
+    // Relire à chaque fois permet de changer une règle sans redémarrer le serveur.
+    limit = await getLimitForRoute(route);
+
     // ---- 1) INCR : incrémente le compteur de 1 et renvoie la nouvelle valeur ----
     // Si la clé n'existe pas, Redis la crée à 0 puis l'incrémente => 1.
     // INCR est ATOMIQUE : même avec 100 requêtes simultanées, aucune n'est perdue
