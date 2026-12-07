@@ -79,6 +79,25 @@ async function setRule(route, limit) {
   await redis.hset(RULES_KEY, route, limit);
 }
 
+/**
+ * Garantit que les règles par défaut existent, SANS écraser celles qui ont été modifiées.
+ * Appelée à chaque (re)connexion à Redis (voir server.js).
+ * HSETNX = "HSET if Not eXists" : écrit le champ seulement s'il n'existe pas encore.
+ * Cas couvert : Redis a perdu ses données (crash sans persistance, FLUSHDB...) =>
+ * sans ce mécanisme, /api/login passerait silencieusement de 5 à 30 tentatives.
+ * Renvoie la liste des routes dont la règle a été recréée.
+ */
+async function ensureDefaultRules() {
+  const routes = Object.keys(DEFAULT_RULES);
+  // MULTI : les HSETNX sont envoyés et exécutés d'un bloc
+  const tx = redis.multi();
+  for (const route of routes) {
+    tx.hsetnx(RULES_KEY, route, DEFAULT_RULES[route]);
+  }
+  const results = await tx.exec(); // [[err, 1 si écrit / 0 si déjà présent], ...]
+  return routes.filter((route, i) => results[i][1] === 1);
+}
+
 // ------------------------------------------------------------
 // Algorithme actif : "fixed" (fenêtre fixe) ou "sliding" (fenêtre glissante)
 // Valeur initiale : variable RATE_LIMIT_ALGORITHM du .env.
@@ -114,4 +133,5 @@ module.exports = {
   getLimitForRoute,
   getAllRules,
   setRule,
+  ensureDefaultRules,
 };

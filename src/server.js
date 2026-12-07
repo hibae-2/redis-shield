@@ -13,7 +13,22 @@ const apiRoutes = require('./routes/apiRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 const { fixedWindowLimiter } = require('./middleware/rateLimiter');
 const { slidingWindowLimiter } = require('./middleware/slidingWindowLimiter');
-const { getAlgorithm } = require('./services/rulesService');
+const { getAlgorithm, ensureDefaultRules } = require('./services/rulesService');
+const { redis } = require('./redisClient');
+
+// À chaque connexion ET reconnexion à Redis ("ready") : on recrée les règles
+// par défaut manquantes (HSETNX), sans toucher à celles déjà modifiées.
+// Utile si Redis a redémarré en perdant ses données.
+redis.on('ready', async () => {
+  try {
+    const restored = await ensureDefaultRules();
+    if (restored.length > 0) {
+      console.log(`[Règles] Règles par défaut recréées (HSETNX) : ${restored.join(', ')}`);
+    }
+  } catch (err) {
+    console.warn(`[Règles] Impossible de vérifier les règles par défaut : ${err.message}`);
+  }
+});
 
 // Aiguillage : à chaque requête, on choisit l'algorithme actif
 // ("fixed" ou "sliding", modifiable à chaud par PUT /admin/algorithm).

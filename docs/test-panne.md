@@ -143,8 +143,10 @@ les recharge au démarrage. Conséquences pour la procédure A :
 - les requêtes servies en Fail-Open, elles, n'ont **jamais été comptées**.
 
 > Cas d'une panne **avec perte de données** (crash, `FLUSHDB`, Redis sans persistance) : le Hash
-> `rules:routes` disparaît et le middleware applique la limite par défaut du `.env` (30) à **toutes**
-> les routes, y compris `/api/login` (5 normalement). Il faut relancer `npm run init-redis`.
+> `rules:routes` disparaît. À chaque (re)connexion (`ready`), le serveur recrée automatiquement les
+> règles par défaut manquantes avec `HSETNX` (*set if not exists*), sans écraser une règle modifiée
+> (log : `[Règles] Règles par défaut recréées (HSETNX) : ...`). Sans ce mécanisme, `/api/login`
+> passerait silencieusement de 5 à 30 tentatives (limite par défaut du `.env`).
 
 ---
 
