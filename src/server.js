@@ -10,6 +10,7 @@ require('dotenv').config({ quiet: true });
 const express = require('express');
 const { redis } = require('./redisClient');
 const apiRoutes = require('./routes/apiRoutes');
+const { fixedWindowLimiter } = require('./middleware/rateLimiter');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -34,8 +35,9 @@ app.get('/ping', async (req, res) => {
 
 // API protégée : toutes les routes de apiRoutes.js sont préfixées par /api
 // (router.get('/products') devient GET /api/products).
-// À l'étape 3, le middleware de rate limiting sera inséré ici, devant apiRoutes.
-app.use('/api', apiRoutes);
+// Ordre important : Express exécute les middlewares de gauche à droite.
+// fixedWindowLimiter passe EN PREMIER : s'il répond 429, apiRoutes n'est jamais appelé.
+app.use('/api', fixedWindowLimiter, apiRoutes);
 
 // 4) Route inconnue => 404 en JSON (au lieu de la page HTML par défaut d'Express).
 app.use((req, res) => {
