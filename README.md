@@ -168,6 +168,11 @@ Alternative sans venv : `sudo apt install python3-requests`.
 Options : `BASE_URL=http://localhost:3100` pour cibler un autre serveur ;
 `burst.py --workers 20` (requêtes simultanées) ; `burst.py --delay 0.1` (envoi lent, pour le test de panne).
 
+### Test de panne (Fail-Open)
+
+Procédure complète et résultats : [`docs/test-panne.md`](docs/test-panne.md).
+Version automatique, sans sudo et sans toucher au Redis principal : `bash tests/panne_demo.sh`.
+
 `multi_clients.py` nécessite `TRUST_PROXY=loopback` (valeur par défaut) : le serveur n'accepte
 `X-Forwarded-For` que pour les connexions locales.
 
@@ -186,7 +191,8 @@ redis-shield/
 │   ├── services/rulesService.js          règles par route, algorithme actif
 │   └── utils/rateLimitResponse.js        headers X-RateLimit-* et réponse 429
 ├── scripts/init_redis.js                 initialisation des règles
-├── tests/                                scripts de test Python (common.py + 5 scénarios)
+├── tests/                                scripts de test Python (common.py + 5 scénarios) + panne_demo.sh
+├── docs/test-panne.md                    procédure et résultats du test de panne
 ├── .env.example                          modèle de configuration (sans secret)
 └── package.json
 ```
