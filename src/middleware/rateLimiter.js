@@ -118,6 +118,7 @@ async function fixedWindowLimiter(req, res, next) {
     remaining: limit - count,
     resetSeconds: ttl,
   });
+  res.set('X-RateLimit-Algorithm', 'fixed');
 
   // ---- 5) Décision : limite dépassée => 429, l'API n'est jamais appelée ----
   if (count > limit) {

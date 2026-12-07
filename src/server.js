@@ -11,6 +11,17 @@ const express = require('express');
 const apiRoutes = require('./routes/apiRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 const { fixedWindowLimiter } = require('./middleware/rateLimiter');
+const { slidingWindowLimiter } = require('./middleware/slidingWindowLimiter');
+const { getAlgorithm } = require('./services/rulesService');
+
+// Aiguillage : à chaque requête, on choisit l'algorithme actif
+// ("fixed" ou "sliding", modifiable à chaud par PUT /admin/algorithm).
+function rateLimiter(req, res, next) {
+  if (getAlgorithm() === 'sliding') {
+    return slidingWindowLimiter(req, res, next);
+  }
+  return fixedWindowLimiter(req, res, next);
+}
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -26,8 +37,8 @@ app.use('/admin', adminRoutes);
 // API protégée : toutes les routes de apiRoutes.js sont préfixées par /api
 // (router.get('/products') devient GET /api/products).
 // Ordre important : Express exécute les middlewares de gauche à droite.
-// fixedWindowLimiter passe EN PREMIER : s'il répond 429, apiRoutes n'est jamais appelé.
-app.use('/api', fixedWindowLimiter, apiRoutes);
+// rateLimiter passe EN PREMIER : s'il répond 429, apiRoutes n'est jamais appelé.
+app.use('/api', rateLimiter, apiRoutes);
 
 // 4) Route inconnue => 404 en JSON (au lieu de la page HTML par défaut d'Express).
 app.use((req, res) => {
@@ -47,6 +58,15 @@ app.use((err, req, res, next) => {
 
 // 6) Démarrage du serveur HTTP.
 //    Le serveur démarre même si Redis est arrêté : ioredis se reconnectera tout seul.
-app.listen(PORT, () => {
+//    Express 5 passe l'éventuelle erreur de démarrage au callback (ex. port déjà utilisé).
+app.listen(PORT, (err) => {
+  if (err) {
+    // EADDRINUSE : un autre programme (souvent un autre "npm run dev") écoute déjà sur ce port
+    console.error(`[Serveur] Impossible de démarrer sur le port ${PORT} : ${err.code || err.message}`);
+    if (err.code === 'EADDRINUSE') {
+      console.error('[Serveur] Un autre serveur tourne déjà. Arrêtez-le (Ctrl+C) ou changez PORT dans .env.');
+    }
+    process.exit(1);
+  }
   console.log(`[Serveur] Redis Shield démarré sur http://localhost:${PORT}`);
 });

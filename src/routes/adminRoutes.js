@@ -7,6 +7,8 @@
 //  POST /admin/reset    remise à zéro (SCAN + DEL)       ?scope=all|counters|stats
 //  GET  /admin/rules    règles par route (HGETALL rules:routes)
 //  PUT  /admin/rules    modifier une règle (HSET)         body: { "route": "/api/login", "limit": 5 }
+//  GET  /admin/algorithm  algorithme actif (fixed | sliding)
+//  PUT  /admin/algorithm  changer d'algorithme à chaud      body: { "algorithm": "sliding" }
 //
 // Ces routes ne passent PAS par le rate limiter (elles ne sont pas sous /api).
 
@@ -28,7 +30,7 @@ router.get('/health', async (req, res) => {
     res.json({
       status: 'ok',
       redis: { connected: true, reply: pong, latencyMs: Date.now() - start },
-      algorithm: process.env.RATE_LIMIT_ALGORITHM || 'fixed',
+      algorithm: rules.getAlgorithm(),
     });
   } catch (err) {
     // 503 Service Unavailable : le serveur tourne mais une dépendance est en panne
@@ -38,6 +40,24 @@ router.get('/health', async (req, res) => {
       mode: 'fail-open',
     });
   }
+});
+
+// ------------------------------------------------------------
+// GET / PUT /admin/algorithm — n'utilise pas Redis (valeur en mémoire),
+// donc placé AVANT la garde : on peut changer d'algorithme même pendant une panne.
+// ------------------------------------------------------------
+router.get('/algorithm', (req, res) => {
+  res.json({ algorithm: rules.getAlgorithm(), available: rules.ALGORITHMS });
+});
+
+router.put('/algorithm', (req, res) => {
+  const { algorithm } = req.body || {};
+  // Validation : setAlgorithm renvoie false si la valeur n'est pas "fixed" ou "sliding"
+  if (typeof algorithm !== 'string' || !rules.setAlgorithm(algorithm)) {
+    return res.status(400).json({ error: 'Algorithme invalide', allowed: rules.ALGORITHMS });
+  }
+  console.log(`[Admin] Algorithme actif : ${algorithm}`);
+  res.json({ message: 'Algorithme modifié', algorithm });
 });
 
 // ------------------------------------------------------------

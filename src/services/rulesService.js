@@ -79,7 +79,32 @@ async function setRule(route, limit) {
   await redis.hset(RULES_KEY, route, limit);
 }
 
+// ------------------------------------------------------------
+// Algorithme actif : "fixed" (fenêtre fixe) ou "sliding" (fenêtre glissante)
+// Valeur initiale : variable RATE_LIMIT_ALGORITHM du .env.
+// Modifiable à chaud par PUT /admin/algorithm.
+// Stocké EN MÉMOIRE (variable) : simple et sans coût, mais propre à ce processus
+// et remis à la valeur du .env au redémarrage.
+// ------------------------------------------------------------
+const ALGORITHMS = ['fixed', 'sliding'];
+let currentAlgorithm = ALGORITHMS.includes(process.env.RATE_LIMIT_ALGORITHM)
+  ? process.env.RATE_LIMIT_ALGORITHM
+  : 'fixed';
+
+function getAlgorithm() {
+  return currentAlgorithm;
+}
+
+function setAlgorithm(name) {
+  if (!ALGORITHMS.includes(name)) return false;
+  currentAlgorithm = name;
+  return true;
+}
+
 module.exports = {
+  ALGORITHMS,
+  getAlgorithm,
+  setAlgorithm,
   RULES_KEY,
   DEFAULT_RULES,
   DEFAULT_LIMIT,

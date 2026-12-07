@@ -3,14 +3,19 @@
 // ============================================================
 // Clés Redis utilisées :
 //   stats:global                 (Hash)   total / allowed / blocked
-//   ratelimit:ip:<ip>:<route>    (String) compteurs de la fenêtre fixe (lecture/suppression)
+//   ratelimit:ip:<ip>:<route>      (String)     compteurs de la fenêtre fixe (lecture/suppression)
+//   slidingwindow:ip:<ip>:<route>  (Sorted Set) requêtes de la fenêtre glissante (lecture/suppression)
 
 const { redis } = require('../redisClient');
 const { getAllRules, DEFAULT_LIMIT } = require('./rulesService');
 
 const STATS_KEY = 'stats:global';
-const COUNTER_PREFIX = 'ratelimit:ip:';
+// Préfixes des clés des deux algorithmes
+const COUNTER_PREFIX = 'ratelimit:ip:'; // fenêtre fixe  (String)
+const SLIDING_PREFIX = 'slidingwindow:ip:'; // fenêtre glissante (Sorted Set)
 const COUNTER_PATTERN = `${COUNTER_PREFIX}*`;
+const SLIDING_PATTERN = `${SLIDING_PREFIX}*`;
+const WINDOW_MS = (Number(process.env.RATE_LIMIT_WINDOW) || 60) * 1000;
 
 /**
  * Enregistre une requête dans les statistiques globales.
@@ -71,8 +76,8 @@ async function scanKeys(pattern) {
  * On cherche ":/" car la route commence toujours par "/"
  * (une IPv6 contient des ":" mais jamais ":/").
  */
-function parseCounterKey(key) {
-  const rest = key.slice(COUNTER_PREFIX.length); // "127.0.0.1:/api/products"
+function parseCounterKey(key, prefix) {
+  const rest = key.slice(prefix.length); // "127.0.0.1:/api/products"
   const sep = rest.indexOf(':/');
   if (sep === -1) return null; // clé au format inattendu : ignorée
   return { ip: rest.slice(0, sep), route: rest.slice(sep + 1) };
@@ -80,41 +85,62 @@ function parseCounterKey(key) {
 
 /**
  * Liste les clients actuellement suivis : IP, route, compteur, restant, TTL.
+ * Regroupe les clés des DEUX algorithmes (fenêtre fixe et glissante).
  */
 async function listClients() {
-  const keys = await scanKeys(COUNTER_PATTERN);
-  if (keys.length === 0) return [];
+  const fixedKeys = await scanKeys(COUNTER_PATTERN);
+  const slidingKeys = await scanKeys(SLIDING_PATTERN);
+  if (fixedKeys.length === 0 && slidingKeys.length === 0) return [];
 
-  // PIPELINE : on envoie tous les GET et TTL en UN SEUL aller-retour réseau
+  const windowStart = Date.now() - WINDOW_MS;
+
+  // PIPELINE : on envoie toutes les commandes en UN SEUL aller-retour réseau
   // (au lieu de 2 allers-retours par clé). Contrairement à MULTI, ce n'est pas une transaction.
   const pipeline = redis.pipeline();
-  for (const key of keys) {
+  for (const key of fixedKeys) {
     pipeline.get(key); // valeur du compteur
     pipeline.ttl(key); // secondes avant expiration
+  }
+  for (const key of slidingKeys) {
+    // ZCOUNT : nombre de requêtes dont le score (horodatage) est dans les 60 dernières s.
+    // On compte SANS supprimer (lecture seule, contrairement à ZREMRANGEBYSCORE).
+    pipeline.zcount(key, windowStart, '+inf');
+    pipeline.pttl(key); // millisecondes avant expiration
   }
   const results = await pipeline.exec(); // [[err, valeur], [err, valeur], ...]
 
   const rules = await getAllRules();
   const clients = [];
 
-  keys.forEach((key, i) => {
-    const parsed = parseCounterKey(key);
-    const [, countRaw] = results[i * 2];
-    const [, ttl] = results[i * 2 + 1];
-    // La clé a pu expirer entre SCAN et GET : on l'ignore
-    if (!parsed || countRaw === null) return;
-
-    const count = Number(countRaw);
+  // Fonction commune : ajoute un client à la liste
+  function addClient(key, prefix, algorithm, count, ttl) {
+    const parsed = parseCounterKey(key, prefix);
+    if (!parsed || count === null || ttl === -2) return; // clé expirée entre SCAN et lecture (TTL -2)
     const limit = rules[parsed.route] || DEFAULT_LIMIT;
     clients.push({
       ip: parsed.ip,
       route: parsed.route,
+      algorithm,
       count,
       limit,
       remaining: Math.max(0, limit - count),
       ttl,
-      blocked: count > limit,
+      // en fenêtre glissante, les requêtes refusées sont retirées : count == limit signifie "plein"
+      blocked: algorithm === 'fixed' ? count > limit : count >= limit,
     });
+  }
+
+  fixedKeys.forEach((key, i) => {
+    const [, countRaw] = results[i * 2];
+    const [, ttl] = results[i * 2 + 1];
+    addClient(key, COUNTER_PREFIX, 'fixed', countRaw === null ? null : Number(countRaw), ttl);
+  });
+
+  const offset = fixedKeys.length * 2;
+  slidingKeys.forEach((key, i) => {
+    const [, count] = results[offset + i * 2];
+    const [, pttl] = results[offset + i * 2 + 1];
+    addClient(key, SLIDING_PREFIX, 'sliding', count, pttl < 0 ? pttl : Math.ceil(pttl / 1000));
   });
 
   // Tri : les clients les plus actifs en premier
@@ -146,7 +172,9 @@ async function deleteByPattern(pattern) {
 async function reset(scope) {
   const result = { countersDeleted: 0, statsReset: false };
   if (scope === 'counters' || scope === 'all') {
-    result.countersDeleted = await deleteByPattern(COUNTER_PATTERN);
+    // Compteurs des deux algorithmes (String de la fenêtre fixe + Sorted Sets de la glissante)
+    result.countersDeleted =
+      (await deleteByPattern(COUNTER_PATTERN)) + (await deleteByPattern(SLIDING_PATTERN));
   }
   if (scope === 'stats' || scope === 'all') {
     // DEL renvoie 1 si la clé existait, 0 sinon
