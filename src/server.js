@@ -8,8 +8,8 @@
 require('dotenv').config({ quiet: true });
 
 const express = require('express');
-const { redis } = require('./redisClient');
 const apiRoutes = require('./routes/apiRoutes');
+const adminRoutes = require('./routes/adminRoutes');
 const { fixedWindowLimiter } = require('./middleware/rateLimiter');
 
 const app = express();
@@ -19,19 +19,9 @@ const PORT = Number(process.env.PORT) || 3000;
 //    Après ce middleware, le JSON envoyé par le client est disponible dans req.body.
 app.use(express.json());
 
-// 3) Route de test temporaire : vérifie que le serveur ET Redis répondent.
-//    (Elle sera remplacée par /admin/health à l'étape 6.)
-app.get('/ping', async (req, res) => {
-  try {
-    // PING : commande Redis la plus simple. Redis répond "PONG" s'il est joignable.
-    const reponse = await redis.ping();
-    res.json({ server: 'ok', redis: reponse });
-  } catch (err) {
-    // Si Redis est arrêté, la commande échoue immédiatement
-    // (grâce à enableOfflineQueue: false) et on renvoie 503 Service Unavailable.
-    res.status(503).json({ server: 'ok', redis: 'indisponible', error: err.message });
-  }
-});
+// 3) Routes d'administration (stats, clients, reset, rules, health).
+//    Montées sous /admin, donc PAS soumises au rate limiter.
+app.use('/admin', adminRoutes);
 
 // API protégée : toutes les routes de apiRoutes.js sont préfixées par /api
 // (router.get('/products') devient GET /api/products).

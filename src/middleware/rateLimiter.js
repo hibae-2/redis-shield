@@ -16,6 +16,7 @@
 const { redis, isRedisReady } = require('../redisClient');
 const { setRateLimitHeaders, sendTooManyRequests } = require('../utils/rateLimitResponse');
 const { getLimitForRoute } = require('../services/rulesService');
+const { recordRequest } = require('../services/metricsService');
 
 // Durée de la fenêtre lue dans .env (la LIMITE, elle, est lue dans Redis : rules:routes)
 const WINDOW_SECONDS = Number(process.env.RATE_LIMIT_WINDOW) || 60; // durée de la fenêtre
@@ -104,6 +105,9 @@ async function fixedWindowLimiter(req, res, next) {
       await redis.expire(key, WINDOW_SECONDS);
       ttl = WINDOW_SECONDS;
     }
+
+    // ---- 4) Statistiques : MULTI + HINCRBY stats:global total / allowed|blocked ----
+    await recordRequest(count <= limit);
   } catch (err) {
     return failOpen(req, res, next, route, err.message);
   }
@@ -115,7 +119,7 @@ async function fixedWindowLimiter(req, res, next) {
     resetSeconds: ttl,
   });
 
-  // ---- 4) Décision : limite dépassée => 429, l'API n'est jamais appelée ----
+  // ---- 5) Décision : limite dépassée => 429, l'API n'est jamais appelée ----
   if (count > limit) {
     return sendTooManyRequests(res, { limit, retryAfter: ttl, route });
   }

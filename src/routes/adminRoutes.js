@@ -1,0 +1,134 @@
+// ============================================================
+// adminRoutes.js — Routes d'administration (utilisées par le dashboard)
+// ============================================================
+//  GET  /admin/health   état de Redis (PING + latence)
+//  GET  /admin/stats    statistiques globales (stats:global)
+//  GET  /admin/clients  compteurs actifs par IP et route (SCAN + GET + TTL)
+//  POST /admin/reset    remise à zéro (SCAN + DEL)       ?scope=all|counters|stats
+//  GET  /admin/rules    règles par route (HGETALL rules:routes)
+//  PUT  /admin/rules    modifier une règle (HSET)         body: { "route": "/api/login", "limit": 5 }
+//
+// Ces routes ne passent PAS par le rate limiter (elles ne sont pas sous /api).
+
+const express = require('express');
+const { redis, isRedisReady } = require('../redisClient');
+const metrics = require('../services/metricsService');
+const rules = require('../services/rulesService');
+
+const router = express.Router();
+
+// ------------------------------------------------------------
+// GET /admin/health — toujours disponible, même si Redis est en panne
+// ------------------------------------------------------------
+router.get('/health', async (req, res) => {
+  const start = Date.now();
+  try {
+    // PING : Redis répond "PONG" s'il fonctionne. On mesure le temps de réponse.
+    const pong = await redis.ping();
+    res.json({
+      status: 'ok',
+      redis: { connected: true, reply: pong, latencyMs: Date.now() - start },
+      algorithm: process.env.RATE_LIMIT_ALGORITHM || 'fixed',
+    });
+  } catch (err) {
+    // 503 Service Unavailable : le serveur tourne mais une dépendance est en panne
+    res.status(503).json({
+      status: 'degraded',
+      redis: { connected: false, state: redis.status, error: err.message },
+      mode: 'fail-open',
+    });
+  }
+});
+
+// ------------------------------------------------------------
+// Garde : les routes suivantes ont besoin de Redis.
+// S'il est déconnecté, on répond tout de suite 503 avec un message clair.
+// ------------------------------------------------------------
+router.use((req, res, next) => {
+  if (!isRedisReady()) {
+    return res.status(503).json({ error: 'Redis indisponible', state: redis.status });
+  }
+  next();
+});
+
+// ------------------------------------------------------------
+// GET /admin/stats
+// ------------------------------------------------------------
+router.get('/stats', async (req, res) => {
+  res.json(await metrics.getStats());
+});
+
+// ------------------------------------------------------------
+// GET /admin/clients
+// ------------------------------------------------------------
+router.get('/clients', async (req, res) => {
+  const clients = await metrics.listClients();
+  res.json({ count: clients.length, clients });
+});
+
+// ------------------------------------------------------------
+// POST /admin/reset?scope=all|counters|stats   (par défaut : all)
+// ------------------------------------------------------------
+const RESET_SCOPES = ['all', 'counters', 'stats'];
+
+router.post('/reset', async (req, res) => {
+  const scope = req.query.scope === undefined ? 'all' : req.query.scope;
+  // Validation : scope doit être une des 3 valeurs autorisées
+  if (typeof scope !== 'string' || !RESET_SCOPES.includes(scope)) {
+    return res.status(400).json({ error: 'Paramètre scope invalide', allowed: RESET_SCOPES });
+  }
+  const result = await metrics.reset(scope);
+  console.log(`[Admin] Reset (${scope}) : ${result.countersDeleted} compteur(s) supprimé(s)`);
+  res.json({ message: 'Réinitialisation effectuée', scope, ...result });
+});
+
+// ------------------------------------------------------------
+// GET /admin/rules
+// ------------------------------------------------------------
+router.get('/rules', async (req, res) => {
+  res.json({ defaultLimit: rules.DEFAULT_LIMIT, rules: await rules.getAllRules() });
+});
+
+// ------------------------------------------------------------
+// PUT /admin/rules   body JSON : { "route": "/api/login", "limit": 5 }
+// ------------------------------------------------------------
+// Route acceptée : /api/ suivi d'un seul segment (lettres, chiffres, - ou _)
+const ROUTE_REGEX = /^\/api\/[a-zA-Z0-9_-]+$/;
+
+router.put('/rules', async (req, res) => {
+  const { route, limit } = req.body || {};
+
+  // Validation de la route
+  if (typeof route !== 'string' || !ROUTE_REGEX.test(route)) {
+    return res.status(400).json({
+      error: 'Route invalide',
+      expected: 'format /api/<nom>, ex. /api/login',
+    });
+  }
+
+  // Validation de la limite (entier entre 1 et 10000)
+  const parsedLimit = rules.parseLimit(limit);
+  if (parsedLimit === null) {
+    return res.status(400).json({
+      error: 'Limite invalide',
+      expected: `entier entre ${rules.MIN_LIMIT} et ${rules.MAX_LIMIT}`,
+    });
+  }
+
+  // HSET rules:routes <route> <limite> — pris en compte dès la requête suivante
+  await rules.setRule(route, parsedLimit);
+  console.log(`[Admin] Règle modifiée : ${route} = ${parsedLimit}`);
+  res.json({ message: 'Règle enregistrée', route, limit: parsedLimit, rules: await rules.getAllRules() });
+});
+
+// ------------------------------------------------------------
+// Gestion des erreurs propre aux routes admin.
+// Express 5 transmet automatiquement ici les erreurs des fonctions async.
+// Une erreur Redis (coupure en pleine requête, délai dépassé) => 503.
+// ------------------------------------------------------------
+router.use((err, req, res, next) => {
+  console.error(`[Admin] Erreur sur ${req.method} ${req.originalUrl} : ${err.message}`);
+  res.status(503).json({ error: 'Redis indisponible ou erreur Redis', details: err.message });
+});
+
+module.exports = router;
