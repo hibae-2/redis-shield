@@ -29,6 +29,11 @@ const redis = new Redis({
   // pendant une panne échoue IMMÉDIATEMENT, et le middleware peut réagir tout de suite.
   enableOfflineQueue: false,
 
+  // Si Redis est connecté mais ne répond pas (serveur saturé, réseau lent),
+  // une commande échoue au bout de 500 ms au lieu d'attendre indéfiniment.
+  // Ainsi le Fail-Open ne ralentit jamais une requête de plus d'une demi-seconde.
+  commandTimeout: 500,
+
   // Stratégie de reconnexion : ioredis réessaie de se connecter en boucle.
   // "times" = numéro de la tentative. On attend 200 ms, 400 ms… plafonné à 2 s.
   // Ainsi, quand on relance Redis, l'application se reconnecte toute seule.

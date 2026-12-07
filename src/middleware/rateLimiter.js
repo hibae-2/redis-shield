@@ -9,8 +9,11 @@
 //
 // Clé Redis : ratelimit:ip:<ip>:<route>   (type String, contient un entier)
 // Exemple   : ratelimit:ip:127.0.0.1:/api/products  →  "12"
+//
+// Mode FAIL-OPEN : si Redis est indisponible, on laisse passer la requête
+// (avec un avertissement console) au lieu de bloquer toute l'API.
 
-const { redis } = require('../redisClient');
+const { redis, isRedisReady } = require('../redisClient');
 const { setRateLimitHeaders, sendTooManyRequests } = require('../utils/rateLimitResponse');
 
 // Configuration lue dans .env (valeurs par défaut si absentes)
@@ -42,6 +45,17 @@ function getRouteKey(req) {
   return `${req.baseUrl}/${firstSegment}`;
 }
 
+/**
+ * FAIL-OPEN : laisse passer la requête quand Redis ne répond pas.
+ * - avertissement dans la console (pour que l'administrateur soit prévenu)
+ * - header X-RateLimit-Status: fail-open (pour que les tests puissent le détecter)
+ */
+function failOpen(req, res, next, route, reason) {
+  console.warn(`[RateLimiter] FAIL-OPEN : Redis indisponible (${reason}) → ${req.method} ${route} autorisée sans limitation`);
+  res.set('X-RateLimit-Status', 'fail-open');
+  next();
+}
+
 // Le middleware Express : (req, res, next)
 // Il est "async" car les commandes Redis renvoient des promesses.
 async function fixedWindowLimiter(req, res, next) {
@@ -50,29 +64,44 @@ async function fixedWindowLimiter(req, res, next) {
   const key = `ratelimit:ip:${ip}:${route}`;
   const limit = DEFAULT_LIMIT; // étape 5 : la limite sera lue dans le Hash rules:routes
 
-  // ---- 1) INCR : incrémente le compteur de 1 et renvoie la nouvelle valeur ----
-  // Si la clé n'existe pas, Redis la crée à 0 puis l'incrémente => 1.
-  // INCR est ATOMIQUE : même avec 100 requêtes simultanées, aucune n'est perdue
-  // (Redis exécute les commandes une par une, sur un seul thread).
-  const count = await redis.incr(key);
-
-  // ---- 2) EXPIRE : seulement à la 1re requête de la fenêtre ----
-  // On fixe la durée de vie de la clé à 60 s. On ne le refait PAS ensuite,
-  // sinon chaque requête repousserait la fin de la fenêtre (elle ne finirait jamais).
-  if (count === 1) {
-    await redis.expire(key, WINDOW_SECONDS);
+  // Vérification rapide : si ioredis sait déjà que la connexion est coupée,
+  // inutile d'envoyer des commandes, on passe directement en Fail-Open.
+  if (!isRedisReady()) {
+    return failOpen(req, res, next, route, `statut ${redis.status}`);
   }
 
-  // ---- 3) TTL : temps restant (en secondes) avant que Redis supprime la clé ----
-  // Renvoie -1 si la clé existe SANS expiration, -2 si elle n'existe pas.
-  let ttl = await redis.ttl(key);
+  let count;
+  let ttl;
 
-  // Filet de sécurité : INCR et EXPIRE sont deux commandes séparées.
-  // Si le serveur plantait entre les deux, la clé resterait sans TTL
-  // et le client serait bloqué POUR TOUJOURS. On corrige ce cas ici.
-  if (ttl === -1) {
-    await redis.expire(key, WINDOW_SECONDS);
-    ttl = WINDOW_SECONDS;
+  // try/catch : toute erreur Redis (connexion coupée pendant la requête,
+  // délai dépassé...) est attrapée ici au lieu de produire une erreur 500.
+  try {
+    // ---- 1) INCR : incrémente le compteur de 1 et renvoie la nouvelle valeur ----
+    // Si la clé n'existe pas, Redis la crée à 0 puis l'incrémente => 1.
+    // INCR est ATOMIQUE : même avec 100 requêtes simultanées, aucune n'est perdue
+    // (Redis exécute les commandes une par une, sur un seul thread).
+    count = await redis.incr(key);
+
+    // ---- 2) EXPIRE : seulement à la 1re requête de la fenêtre ----
+    // On fixe la durée de vie de la clé à 60 s. On ne le refait PAS ensuite,
+    // sinon chaque requête repousserait la fin de la fenêtre (elle ne finirait jamais).
+    if (count === 1) {
+      await redis.expire(key, WINDOW_SECONDS);
+    }
+
+    // ---- 3) TTL : temps restant (en secondes) avant que Redis supprime la clé ----
+    // Renvoie -1 si la clé existe SANS expiration, -2 si elle n'existe pas.
+    ttl = await redis.ttl(key);
+
+    // Filet de sécurité : INCR et EXPIRE sont deux commandes séparées.
+    // Si le serveur plantait entre les deux, la clé resterait sans TTL
+    // et le client serait bloqué POUR TOUJOURS. On corrige ce cas ici.
+    if (ttl === -1) {
+      await redis.expire(key, WINDOW_SECONDS);
+      ttl = WINDOW_SECONDS;
+    }
+  } catch (err) {
+    return failOpen(req, res, next, route, err.message);
   }
 
   // Headers informatifs, envoyés sur TOUTES les réponses (200 comme 429)
@@ -91,4 +120,4 @@ async function fixedWindowLimiter(req, res, next) {
   next();
 }
 
-module.exports = { fixedWindowLimiter, getClientIp, getRouteKey };
+module.exports = { fixedWindowLimiter, getClientIp, getRouteKey, failOpen };
