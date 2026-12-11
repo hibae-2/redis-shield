@@ -64,7 +64,7 @@ Cette question soulève plusieurs difficultés techniques :
 | F7 | Modifier les règles sans redémarrer | règles relues dans Redis à chaque requête |
 | F8 | Statistiques globales (total, acceptées, bloquées) | Hash `stats:global` |
 | F9 | Administration : clients suivis, reset, règles, santé | routes `/admin/*` |
-| F10 | Interface de supervision | dashboard HTML/CSS/JS (thème sombre), polling 2 s + alertes temps réel (SSE) |
+| F10 | Interface de supervision | dashboard HTML/CSS/JS (style classique, thème clair), polling 2 s + alertes temps réel (SSE) |
 | F11 | Continuer à servir l'API si Redis tombe | mode Fail-Open |
 | F12 | Valider toutes les entrées, gérer les erreurs | 400 / 401 / 404 / 503, gestionnaires d'erreurs |
 | F13 | Bonus : fenêtre glissante, algorithme au choix | Sorted Set, `PUT /admin/algorithm` |
@@ -340,7 +340,7 @@ pipeline), `/admin/reset?scope=all|counters|stats` (SCAN + DEL, règles conserv�
 
 ### 8.5 Dashboard
 
-Page HTML/CSS/JS sans framework (thème sombre, responsive) servie par Express ; seule dépendance
+Page HTML/CSS/JS sans framework (style classique : barre latérale, thème clair, responsive) servie par Express ; seule dépendance
 externe : Chart.js (CDN). Elle est pensée pour **expliquer le mécanisme pendant la soutenance** :
 
 - **en-tête** : statut Redis (`PING` + temps de réponse), choix fenêtre fixe / glissante ;

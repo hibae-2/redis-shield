@@ -39,37 +39,67 @@
     </defs>
   </svg>
 
-  <!-- ============================================================
-       1. En-tête : nom, statut Redis (PING), algorithme
-       ============================================================ -->
-  <header class="topbar">
-    <div class="brand">
-      <svg class="icon brand-icon"><use href="#i-shield"/></svg>
-      <div>
-        <h1>Redis Shield</h1>
-        <p>Rate limiting par IP et par route — Redis base 1</p>
+  <!-- Mise en page classique : barre latérale + contenu (barre supérieure, panneaux) -->
+  <div class="layout">
+    <!-- ============================================================
+         Barre latérale : navigation entre les zones de la page
+         ============================================================ -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <svg class="icon"><use href="#i-shield"/></svg>
+        <span>Redis Shield</span>
       </div>
-    </div>
-    <div class="topbar-right">
-      <div class="pill" id="redis-pill" title="GET /admin/health → commande PING">
-        <span class="dot"></span>
-        <span id="redis-status">Redis : …</span>
+      <nav class="sidebar-nav" aria-label="Sections du tableau de bord">
+        <p class="nav-title">Supervision</p>
+        <a href="#flow-panel" class="active"><svg class="icon"><use href="#i-activity"/></svg> Vue d'ensemble</a>
+        <a href="#chart-panel"><svg class="icon"><use href="#i-activity"/></svg> Graphique</a>
+        <a href="#clients-panel"><svg class="icon"><use href="#i-users"/></svg> Clients suivis</a>
+        <p class="nav-title">Tests</p>
+        <a href="#scenarios-panel"><svg class="icon"><use href="#i-play"/></svg> Scénarios</a>
+        <a href="#result-panel"><svg class="icon"><use href="#i-grid"/></svg> Résultat</a>
+        <a href="#compare-panel"><svg class="icon"><use href="#i-split"/></svg> Fixe vs glissante</a>
+        <p class="nav-title">Redis</p>
+        <a href="#inspector-panel"><svg class="icon"><use href="#i-search"/></svg> Inspecteur</a>
+        <a href="#journal-panel"><svg class="icon"><use href="#i-list"/></svg> Journal</a>
+        <a href="#rules-panel"><svg class="icon"><use href="#i-sliders"/></svg> Règles</a>
+      </nav>
+      <div class="sidebar-foot">
+        <span class="small" id="last-update">—</span>
       </div>
-      <div class="segmented" role="group" aria-label="Algorithme de limitation">
-        <button type="button" data-algo="fixed" title="String + INCR / EXPIRE / TTL">Fenêtre fixe</button>
-        <button type="button" data-algo="sliding" title="Sorted Set + ZADD / ZREMRANGEBYSCORE / ZCARD">Fenêtre glissante</button>
-      </div>
-      <span class="muted small" id="last-update">—</span>
-    </div>
-  </header>
+    </aside>
 
-  <!-- Bannière rouge Fail-Open (Redis indisponible) ou serveur injoignable -->
-  <div id="banner" class="banner" role="alert">
-    <svg class="icon"><use href="#i-warn"/></svg>
-    <span id="banner-text"></span>
-  </div>
+    <div class="content">
+      <!-- ============================================================
+           1. En-tête : titre, algorithme
+           ============================================================ -->
+      <header class="topbar">
+        <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Ouvrir le menu">
+          <svg class="icon"><use href="#i-list"/></svg>
+        </button>
+        <div class="page-title">
+          <h1>Tableau de bord</h1>
+          <p>Rate limiting par IP et par route — Redis base 1</p>
+        </div>
+        <div class="topbar-right">
+          <div class="pill" id="redis-pill" title="GET /admin/health → commande PING">
+            <span class="dot"></span>
+            <span id="redis-status">Redis : …</span>
+          </div>
+          <label class="small muted">Algorithme</label>
+          <div class="segmented" role="group" aria-label="Algorithme de limitation">
+            <button type="button" data-algo="fixed" title="String + INCR / EXPIRE / TTL">Fenêtre fixe</button>
+            <button type="button" data-algo="sliding" title="Sorted Set + ZADD / ZREMRANGEBYSCORE / ZCARD">Fenêtre glissante</button>
+          </div>
+        </div>
+      </header>
 
-  <main>
+      <!-- Bannière rouge Fail-Open (Redis indisponible) ou serveur injoignable -->
+      <div id="banner" class="banner" role="alert">
+        <svg class="icon"><use href="#i-warn"/></svg>
+        <span id="banner-text"></span>
+      </div>
+
+      <main>
     <!-- ============================================================
          2. Parcours d'une requête
          ============================================================ -->
@@ -141,7 +171,7 @@
     <!-- ============================================================
          4. Scénarios de test
          ============================================================ -->
-    <section class="panel">
+    <section class="panel" id="scenarios-panel">
       <div class="panel-head">
         <h2><svg class="icon"><use href="#i-play"/></svg> Scénarios de test</h2>
         <span class="muted small" id="scenario-status">Un scénario à la fois — chaque script remet les compteurs à zéro</span>
@@ -176,7 +206,7 @@
       <!-- ============================================================
            6. Inspecteur Redis
            ============================================================ -->
-      <section class="panel">
+      <section class="panel" id="inspector-panel">
         <div class="panel-head">
           <h2><svg class="icon"><use href="#i-search"/></svg> Inspecteur Redis</h2>
           <span class="muted small">commandes réellement exécutées</span>
@@ -192,7 +222,7 @@
       <!-- ============================================================
            7. Clients suivis (SCAN ratelimit:ip:* / slidingwindow:ip:*)
            ============================================================ -->
-      <section class="panel">
+      <section class="panel" id="clients-panel">
         <div class="panel-head">
           <h2><svg class="icon"><use href="#i-users"/></svg> Clients suivis <span class="count" id="clients-count">0</span></h2>
           <span class="muted small">SCAN + pipeline GET / TTL</span>
@@ -205,7 +235,7 @@
       <!-- ============================================================
            8. Graphique temps réel (Chart.js)
            ============================================================ -->
-      <section class="panel">
+      <section class="panel" id="chart-panel">
         <div class="panel-head">
           <h2><svg class="icon"><use href="#i-activity"/></svg> Requêtes par seconde — 60 dernières secondes</h2>
           <span class="muted small">pipeline HMGET stats:sec:&lt;seconde&gt;</span>
@@ -217,7 +247,7 @@
       <!-- ============================================================
            11. Comparaison fenêtre fixe vs glissante (scénario Frontière)
            ============================================================ -->
-      <section class="panel">
+      <section class="panel" id="compare-panel">
         <div class="panel-head">
           <h2><svg class="icon"><use href="#i-split"/></svg> Fixe vs glissante</h2>
         </div>
@@ -228,7 +258,7 @@
     <!-- ============================================================
          9. Journal des 50 dernières requêtes (List log:requests)
          ============================================================ -->
-    <section class="panel">
+    <section class="panel" id="journal-panel">
       <div class="panel-head">
         <h2><svg class="icon"><use href="#i-list"/></svg> Journal <span class="count" id="journal-count">0</span></h2>
         <span class="muted small">LPUSH log:requests + LTRIM 0 49 — cliquer une ligne pour l'inspecter</span>
@@ -246,7 +276,7 @@
     <!-- ============================================================
          12. Règles par route (Hash rules:routes) + Reset
          ============================================================ -->
-    <section class="panel">
+    <section class="panel" id="rules-panel">
       <div class="panel-head">
         <h2><svg class="icon"><use href="#i-sliders"/></svg> Règles par route</h2>
         <button type="button" class="btn danger" id="btn-reset">
@@ -262,7 +292,9 @@
         <button type="button" class="btn" id="btn-add-rule">Ajouter (HSET)</button>
       </div>
     </section>
-  </main>
+      </main>
+    </div>
+  </div>
 
   <!-- 10. Alertes temps réel (SSE) : les toasts s'empilent ici -->
   <div class="toasts" id="toasts" aria-live="polite"></div>

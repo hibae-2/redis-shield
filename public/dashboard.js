@@ -323,7 +323,6 @@ function renderResult(r) {
       grid.append(el('span', {
         className: `sq ${statusClass(q.status)}${q.failOpen ? ' failopen' : ''}`,
         title: `#${i + 1} — ${q.status ?? 'erreur'} — ${q.ms} ms — ${q.ip}${q.failOpen ? ' (Fail-Open)' : ''}`,
-        style: `animation-delay:${Math.min(i * 8, 800)}ms`,
       }));
     });
   }
@@ -497,7 +496,7 @@ function hatchPattern(color) {
   const ctx = c.getContext('2d');
   ctx.fillStyle = color;
   ctx.fillRect(0, 0, 8, 8);
-  ctx.strokeStyle = 'rgba(0,0,0,.45)';
+  ctx.strokeStyle = 'rgba(0,0,0,.35)';
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(0, 8); ctx.lineTo(8, 0);
@@ -513,16 +512,16 @@ function initChart() {
     $('chart-fallback').hidden = false;
     return;
   }
-  Chart.defaults.color = '#98a2b3';
-  Chart.defaults.font.family = 'Inter, system-ui, sans-serif';
+  Chart.defaults.color = '#6c757d';
+  Chart.defaults.font.family = 'system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
   const labels = Array.from({ length: 60 }, (_, i) => (i === 59 ? 'maintenant' : `-${59 - i} s`));
   chart = new Chart($('chart'), {
     type: 'bar',
     data: {
       labels,
       datasets: [
-        { label: 'Acceptées (200)', data: new Array(60).fill(0), backgroundColor: '#0aac23', borderRadius: 2, borderSkipped: 'start' },
-        { label: 'Bloquées (429)', data: new Array(60).fill(0), backgroundColor: hatchPattern('#dc3c3d'), borderRadius: 2, borderSkipped: 'start' },
+        { label: 'Acceptées (200)', data: new Array(60).fill(0), backgroundColor: '#198754', borderRadius: 2, borderSkipped: 'start' },
+        { label: 'Bloquées (429)', data: new Array(60).fill(0), backgroundColor: hatchPattern('#dc3545'), borderRadius: 2, borderSkipped: 'start' },
       ],
     },
     options: {
@@ -536,7 +535,7 @@ function initChart() {
       },
       scales: {
         x: { stacked: true, grid: { display: false }, ticks: { maxTicksLimit: 7, maxRotation: 0 } },
-        y: { stacked: true, beginAtZero: true, grid: { color: 'rgba(255,255,255,.06)' }, ticks: { precision: 0 }, title: { display: true, text: 'requêtes / s' } },
+        y: { stacked: true, beginAtZero: true, grid: { color: 'rgba(0,0,0,.07)' }, ticks: { precision: 0 }, title: { display: true, text: 'requêtes / s' } },
       },
       datasets: { bar: { categoryPercentage: 0.9, barPercentage: 0.9 } },
     },
@@ -728,6 +727,30 @@ function schedulePoll(delay) {
 }
 
 // ------------------------------------------------------------
+// Barre latérale : menu mobile et lien actif selon la section visible
+// ------------------------------------------------------------
+function initSidebar() {
+  const sidebar = $('sidebar');
+  const links = [...document.querySelectorAll('.sidebar-nav a')];
+
+  // Petit écran : le bouton ☰ ouvre / ferme le menu ; un clic sur un lien le referme
+  $('menu-toggle').addEventListener('click', () => sidebar.classList.toggle('open'));
+  links.forEach((a) => a.addEventListener('click', () => sidebar.classList.remove('open')));
+
+  // IntersectionObserver : prévient quand une section entre dans la zone visible
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      links.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === `#${entry.target.id}`));
+    }
+  }, { rootMargin: '-80px 0px -60% 0px' });
+  links.forEach((a) => {
+    const section = document.querySelector(a.getAttribute('href'));
+    if (section) observer.observe(section);
+  });
+}
+
+// ------------------------------------------------------------
 // Démarrage
 // ------------------------------------------------------------
 document.querySelectorAll('.segmented button').forEach((b) => {
@@ -736,6 +759,7 @@ document.querySelectorAll('.segmented button').forEach((b) => {
 $('btn-reset').addEventListener('click', resetAll);
 $('btn-add-rule').addEventListener('click', () => saveRule($('new-route').value.trim(), $('new-limit').value));
 
+initSidebar();
 initChart();
 startAlerts();
 loadScenarios();

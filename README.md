@@ -29,7 +29,7 @@ en cas de dépassement, et laisse Redis **réinitialiser automatiquement** les c
 - Règles **par route** stockées dans Redis (Hash `rules:routes`), modifiables **sans redémarrer**
 - Headers `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, `Retry-After`
 - Mode **Fail-Open** : si Redis tombe, l'API reste disponible (avec alerte)
-- Statistiques globales, routes d'administration et **dashboard web** temps réel (thème sombre)
+- Statistiques globales, routes d'administration et **dashboard web** temps réel (style classique : barre latérale, thème clair)
 - **Journal** des 50 dernières requêtes dans une List Redis (`LPUSH` + `LTRIM`) et **inspecteur** des
   commandes Redis réellement exécutées pour chaque requête
 - **Alertes temps réel** : `PUBLISH alerts` à chaque 429 → `SUBSCRIBE` côté serveur → navigateur (SSE)
@@ -299,8 +299,8 @@ délai maximal (30 s, 100 s pour Reset TTL, 120 s pour Frontière).
 
 ## 8. Dashboard
 
-Ouvrir **http://localhost:3000** dans Firefox, dans la VM. HTML / CSS / JavaScript vanilla, thème
-sombre, responsive. Seule dépendance externe : **Chart.js** (CDN jsDelivr). Sans accès Internet,
+Ouvrir **http://localhost:3000** dans Firefox, dans la VM. HTML / CSS / JavaScript vanilla, style
+classique (barre latérale de navigation, barre supérieure, panneaux blancs), responsive. Seule dépendance externe : **Chart.js** (CDN jsDelivr). Sans accès Internet,
 seul le graphique est indisponible.
 
 | Zone | Contenu | Source Redis |
@@ -467,7 +467,7 @@ redis-shield/
 │   └── utils/rateLimitResponse.js         headers X-RateLimit-* et réponse 429
 ├── public/
 │   ├── index.html                         dashboard (structure + icônes SVG)
-│   ├── style.css                          thème sombre, responsive
+│   ├── style.css                          style classique (barre latérale, thème clair), responsive
 │   └── dashboard.js                       polling, SSE, scénarios, Chart.js, rendu (textContent)
 ├── scripts/init_redis.js                  initialisation des règles par défaut
 ├── tests/
