@@ -19,6 +19,7 @@ const { redis, isRedisReady } = require('../redisClient');
 const { setRateLimitHeaders, sendTooManyRequests } = require('../utils/rateLimitResponse');
 const { getLimitForRoute } = require('../services/rulesService');
 const { recordRequest } = require('../services/metricsService');
+const { trace } = require('../services/journalService');
 // Fonctions communes aux deux algorithmes (définies dans le middleware fenêtre fixe)
 const { getClientIp, getRouteKey, failOpen } = require('./rateLimiter');
 
@@ -47,6 +48,7 @@ async function slidingWindowLimiter(req, res, next) {
   try {
     // HGET rules:routes <route> : limite de la route (comme en fenêtre fixe)
     limit = await getLimitForRoute(route);
+    trace(res, `HGET rules:routes ${route}`, limit);
 
     // MULTI ... EXEC : les 5 commandes s'exécutent d'un bloc, sans qu'une
     // autre requête puisse s'intercaler (pas de comptage faussé en cas de rafale).
@@ -71,15 +73,22 @@ async function slidingWindowLimiter(req, res, next) {
     const oldest = results[3][1]; // ["membre", "score"]
     oldestScore = oldest.length === 2 ? Number(oldest[1]) : now;
 
+    // Inspecteur : les 5 commandes du MULTI et leurs réponses
+    trace(res, `ZREMRANGEBYSCORE ${key} 0 ${windowStart}`, results[0][1]);
+    trace(res, `ZADD ${key} ${now} ${member}`, results[1][1]);
+    trace(res, `ZCARD ${key}`, results[2][1]);
+    trace(res, `ZRANGE ${key} 0 0 WITHSCORES`, results[3][1]);
+    trace(res, `PEXPIRE ${key} ${WINDOW_MS}`, results[4][1]);
+
     // Requête refusée : on la RETIRE du Sorted Set (ZREM).
     // Ainsi seules les requêtes ACCEPTÉES comptent : un client bloqué
     // retrouve une place dès que sa plus ancienne requête sort de la fenêtre.
     if (count > limit) {
-      await redis.zrem(key, member);
+      trace(res, `ZREM ${key} ${member}`, await redis.zrem(key, member));
     }
 
     // Statistiques globales (MULTI + HINCRBY)
-    await recordRequest(count <= limit);
+    for (const c of await recordRequest(count <= limit)) trace(res, c.cmd, c.result);
   } catch (err) {
     return failOpen(req, res, next, route, err.message);
   }
@@ -93,6 +102,7 @@ async function slidingWindowLimiter(req, res, next) {
     resetSeconds,
   });
   res.set('X-RateLimit-Algorithm', 'sliding');
+  Object.assign(res.locals.shield || {}, { ip, route, algorithm: 'sliding', count, limit, resetSeconds });
 
   if (count > limit) {
     return sendTooManyRequests(res, { limit, retryAfter: resetSeconds, route });

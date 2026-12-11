@@ -9,6 +9,9 @@
 //  PUT  /admin/rules    modifier une règle (HSET)         body: { "route": "/api/login", "limit": 5 }
 //  GET  /admin/algorithm  algorithme actif (fixed | sliding)
 //  PUT  /admin/algorithm  changer d'algorithme à chaud      body: { "algorithm": "sliding" }
+//  GET  /admin/events   flux SSE des alertes (Redis SUBSCRIBE alerts → navigateur)
+//  GET  /admin/logs     journal des 50 dernières requêtes (LRANGE log:requests 0 49)
+//  GET  /admin/timeline requêtes acceptées / bloquées par seconde (pipeline HMGET stats:sec:*)
 //
 // Ces routes ne passent PAS par le rate limiter (elles ne sont pas sous /api).
 
@@ -16,6 +19,8 @@ const express = require('express');
 const { redis, isRedisReady } = require('../redisClient');
 const metrics = require('../services/metricsService');
 const rules = require('../services/rulesService');
+const journal = require('../services/journalService');
+const { sseHandler } = require('../services/alertsService');
 
 const router = express.Router();
 
@@ -61,6 +66,12 @@ router.put('/algorithm', (req, res) => {
 });
 
 // ------------------------------------------------------------
+// GET /admin/events — Server-Sent Events. Placé AVANT la garde : le navigateur reste
+// connecté pendant une panne de Redis et recevra de nouveau les alertes à la reprise.
+// ------------------------------------------------------------
+router.get('/events', sseHandler);
+
+// ------------------------------------------------------------
 // Garde : les routes suivantes ont besoin de Redis.
 // S'il est déconnecté, on répond tout de suite 503 avec un message clair.
 // ------------------------------------------------------------
@@ -84,6 +95,21 @@ router.get('/stats', async (req, res) => {
 router.get('/clients', async (req, res) => {
   const clients = await metrics.listClients();
   res.json({ count: clients.length, clients });
+});
+
+// ------------------------------------------------------------
+// GET /admin/logs — journal (List Redis), la requête la plus récente en premier
+// ------------------------------------------------------------
+router.get('/logs', async (req, res) => {
+  const entries = await journal.getJournal();
+  res.json({ key: journal.LOG_KEY, max: journal.LOG_SIZE, count: entries.length, entries });
+});
+
+// ------------------------------------------------------------
+// GET /admin/timeline — 60 dernières secondes, pour le graphique Chart.js
+// ------------------------------------------------------------
+router.get('/timeline', async (req, res) => {
+  res.json({ seconds: 60, points: await metrics.getTimeline(60) });
 });
 
 // ------------------------------------------------------------

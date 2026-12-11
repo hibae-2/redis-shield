@@ -18,6 +18,8 @@ const { redis, isRedisReady } = require('../redisClient');
 const { setRateLimitHeaders, sendTooManyRequests } = require('../utils/rateLimitResponse');
 const { getLimitForRoute } = require('../services/rulesService');
 const { recordRequest } = require('../services/metricsService');
+// trace(res, commande, réponse) : note chaque commande Redis pour l'inspecteur du dashboard
+const { trace } = require('../services/journalService');
 
 // Durée de la fenêtre lue dans .env (la LIMITE, elle, est lue dans Redis : rules:routes)
 const WINDOW_SECONDS = Number(process.env.RATE_LIMIT_WINDOW) || 60; // durée de la fenêtre
@@ -59,6 +61,8 @@ function getRouteKey(req) {
  * - header X-RateLimit-Status: fail-open (pour que les tests puissent le détecter)
  */
 function failOpen(req, res, next, route, reason) {
+  // Pas d'entrée de journal pour une requête Fail-Open (Redis est justement indisponible)
+  if (res.locals.shield) res.locals.shield.failOpen = true;
   console.warn(`[RateLimiter] FAIL-OPEN : Redis indisponible (${reason}) → ${req.method} ${route} autorisée sans limitation`);
   res.set('X-RateLimit-Status', 'fail-open');
   next();
@@ -87,23 +91,26 @@ async function fixedWindowLimiter(req, res, next) {
     // ---- 0) HGET rules:routes <route> : limite de CETTE route, lue à chaque requête ----
     // Relire à chaque fois permet de changer une règle sans redémarrer le serveur.
     limit = await getLimitForRoute(route);
+    trace(res, `HGET rules:routes ${route}`, limit);
 
     // ---- 1) INCR : incrémente le compteur de 1 et renvoie la nouvelle valeur ----
     // Si la clé n'existe pas, Redis la crée à 0 puis l'incrémente => 1.
     // INCR est ATOMIQUE : même avec 100 requêtes simultanées, aucune n'est perdue
     // (Redis exécute les commandes une par une, sur un seul thread).
     count = await redis.incr(key);
+    trace(res, `INCR ${key}`, count);
 
     // ---- 2) EXPIRE : seulement à la 1re requête de la fenêtre ----
     // On fixe la durée de vie de la clé à 60 s. On ne le refait PAS ensuite,
     // sinon chaque requête repousserait la fin de la fenêtre (elle ne finirait jamais).
     if (count === 1) {
-      await redis.expire(key, WINDOW_SECONDS);
+      trace(res, `EXPIRE ${key} ${WINDOW_SECONDS}`, await redis.expire(key, WINDOW_SECONDS));
     }
 
     // ---- 3) TTL : temps restant (en secondes) avant que Redis supprime la clé ----
     // Renvoie -1 si la clé existe SANS expiration, -2 si elle n'existe pas.
     ttl = await redis.ttl(key);
+    trace(res, `TTL ${key}`, ttl);
 
     // Filet de sécurité : INCR et EXPIRE sont deux commandes séparées.
     // Si le serveur plantait entre les deux, la clé resterait sans TTL
@@ -114,7 +121,7 @@ async function fixedWindowLimiter(req, res, next) {
     }
 
     // ---- 4) Statistiques : MULTI + HINCRBY stats:global total / allowed|blocked ----
-    await recordRequest(count <= limit);
+    for (const c of await recordRequest(count <= limit)) trace(res, c.cmd, c.result);
   } catch (err) {
     return failOpen(req, res, next, route, err.message);
   }
@@ -126,6 +133,9 @@ async function fixedWindowLimiter(req, res, next) {
     resetSeconds: ttl,
   });
   res.set('X-RateLimit-Algorithm', 'fixed');
+
+  // Informations reprises par le journal (log:requests) à la fin de la réponse
+  Object.assign(res.locals.shield || {}, { ip, route, algorithm: 'fixed', count, limit, resetSeconds: ttl });
 
   // ---- 5) Décision : limite dépassée => 429, l'API n'est jamais appelée ----
   if (count > limit) {

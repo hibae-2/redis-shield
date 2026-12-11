@@ -15,6 +15,8 @@ const { fixedWindowLimiter } = require('./middleware/rateLimiter');
 const { slidingWindowLimiter } = require('./middleware/slidingWindowLimiter');
 const { getAlgorithm, ensureDefaultRules } = require('./services/rulesService');
 const { redis } = require('./redisClient');
+// Journal des requêtes (List log:requests) et inspecteur des commandes Redis
+const { startTracking } = require('./services/journalService');
 
 // À chaque connexion ET reconnexion à Redis ("ready") : on recrée les règles
 // par défaut manquantes (HSETNX), sans toucher à celles déjà modifiées.
@@ -33,6 +35,8 @@ redis.on('ready', async () => {
 // Aiguillage : à chaque requête, on choisit l'algorithme actif
 // ("fixed" ou "sliding", modifiable à chaud par PUT /admin/algorithm).
 function rateLimiter(req, res, next) {
+  // Prépare la trace de la requête ; l'entrée du journal est écrite quand la réponse est envoyée
+  startTracking(req, res);
   if (getAlgorithm() === 'sliding') {
     return slidingWindowLimiter(req, res, next);
   }

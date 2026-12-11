@@ -5,6 +5,7 @@
 //   stats:global                 (Hash)   total / allowed / blocked
 //   ratelimit:ip:<ip>:<route>      (String)     compteurs de la fenêtre fixe (lecture/suppression)
 //   slidingwindow:ip:<ip>:<route>  (Sorted Set) requêtes de la fenêtre glissante (lecture/suppression)
+//   stats:sec:<seconde>          (Hash)   allowed / blocked pendant UNE seconde (graphique, TTL 120 s)
 
 const { redis } = require('../redisClient');
 const { getAllRules, DEFAULT_LIMIT } = require('./rulesService');
@@ -17,18 +18,57 @@ const COUNTER_PATTERN = `${COUNTER_PREFIX}*`;
 const SLIDING_PATTERN = `${SLIDING_PREFIX}*`;
 const WINDOW_MS = (Number(process.env.RATE_LIMIT_WINDOW) || 60) * 1000;
 
+// Statistiques par seconde pour le graphique temps réel :
+// une petite clé Hash par seconde, ex. stats:sec:1796673430 → { allowed: 12, blocked: 3 }
+const TIMELINE_PREFIX = 'stats:sec:';
+const TIMELINE_TTL = 120; // secondes : on garde 2 minutes (le graphique en affiche 60)
+
 /**
- * Enregistre une requête dans les statistiques globales.
- * MULTI ... EXEC : les deux HINCRBY sont envoyés ensemble et exécutés
+ * Enregistre une requête dans les statistiques globales ET dans la seconde en cours.
+ * MULTI ... EXEC : les commandes sont envoyées ensemble et exécutées
  * d'un bloc (transaction) => "total" et "allowed/blocked" restent cohérents.
+ * Renvoie la liste des commandes et de leurs réponses (pour l'inspecteur Redis).
  */
 async function recordRequest(allowed) {
-  await redis
+  const field = allowed ? 'allowed' : 'blocked';
+  const secKey = `${TIMELINE_PREFIX}${Math.floor(Date.now() / 1000)}`;
+  const results = await redis
     .multi()
     // HINCRBY : ajoute 1 à un champ du Hash (créé à 0 s'il n'existe pas). Atomique.
     .hincrby(STATS_KEY, 'total', 1)
-    .hincrby(STATS_KEY, allowed ? 'allowed' : 'blocked', 1)
+    .hincrby(STATS_KEY, field, 1)
+    // Compteur de la seconde courante (graphique "requêtes par seconde")
+    .hincrby(secKey, field, 1)
+    // EXPIRE : la clé de cette seconde disparaît seule après 120 s (pas de nettoyage à coder)
+    .expire(secKey, TIMELINE_TTL)
     .exec();
+  // exec() renvoie [[erreur, résultat], ...] dans l'ordre des commandes
+  return [
+    { cmd: `HINCRBY ${STATS_KEY} total 1`, result: results[0][1] },
+    { cmd: `HINCRBY ${STATS_KEY} ${field} 1`, result: results[1][1] },
+    { cmd: `HINCRBY ${secKey} ${field} 1`, result: results[2][1] },
+    { cmd: `EXPIRE ${secKey} ${TIMELINE_TTL}`, result: results[3][1] },
+  ];
+}
+
+/**
+ * Renvoie les requêtes acceptées / bloquées pour chacune des `seconds` dernières secondes.
+ * PIPELINE de HMGET : une commande par seconde, toutes envoyées en un seul aller-retour.
+ * HMGET <clé> allowed blocked → ["12", "3"] (ou [null, null] si la seconde n'a pas eu de requête).
+ */
+async function getTimeline(seconds = 60) {
+  const now = Math.floor(Date.now() / 1000);
+  const pipeline = redis.pipeline();
+  const times = [];
+  for (let t = now - seconds + 1; t <= now; t++) {
+    times.push(t);
+    pipeline.hmget(`${TIMELINE_PREFIX}${t}`, 'allowed', 'blocked');
+  }
+  const results = await pipeline.exec();
+  return times.map((t, i) => {
+    const [allowed, blocked] = results[i][1] || [null, null];
+    return { t, allowed: Number(allowed) || 0, blocked: Number(blocked) || 0 };
+  });
 }
 
 /**
@@ -166,11 +206,11 @@ async function deleteByPattern(pattern) {
  * Remise à zéro.
  *  scope = "counters" : compteurs clients uniquement
  *  scope = "stats"    : statistiques globales uniquement
- *  scope = "all"      : les deux
+ *  scope = "all"      : les deux + journal (log:requests) + graphique (stats:sec:*)
  * Les règles (rules:routes) ne sont JAMAIS supprimées par un reset.
  */
 async function reset(scope) {
-  const result = { countersDeleted: 0, statsReset: false };
+  const result = { countersDeleted: 0, statsReset: false, journalReset: false };
   if (scope === 'counters' || scope === 'all') {
     // Compteurs des deux algorithmes (String de la fenêtre fixe + Sorted Sets de la glissante)
     result.countersDeleted =
@@ -180,12 +220,20 @@ async function reset(scope) {
     // DEL renvoie 1 si la clé existait, 0 sinon
     result.statsReset = (await redis.del(STATS_KEY)) === 1;
   }
+  if (scope === 'all') {
+    // Reset complet (bouton du dashboard) : on vide aussi le journal (List)
+    // et les compteurs par seconde du graphique.
+    result.journalReset = (await redis.del('log:requests')) === 1;
+    await deleteByPattern(`${TIMELINE_PREFIX}*`);
+  }
   return result;
 }
 
 module.exports = {
   STATS_KEY,
+  TIMELINE_PREFIX,
   recordRequest,
+  getTimeline,
   getStats,
   scanKeys,
   listClients,
