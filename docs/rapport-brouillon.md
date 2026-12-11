@@ -28,7 +28,7 @@ dans des en-têtes HTTP.
 Ce projet, **Redis Shield**, réalise ce mécanisme sous la forme d'un **middleware** placé devant une
 API Express, qui s'appuie sur la base de données NoSQL clé-valeur **Redis** pour stocker les
 compteurs, leur durée de vie et les règles de limitation. Il a été réalisé seul, dans un
-environnement Windows + WSL2 Ubuntu, avec Redis 8.0.5 installé nativement (sans Docker),
+environnement VM Ubuntu 26.04 sous VMware Workstation, avec Redis 8.0.5 installé nativement (sans Docker),
 Node.js 22 et Python 3.14 pour les tests.
 
 ## 2. Problématique
@@ -64,7 +64,7 @@ Cette question soulève plusieurs difficultés techniques :
 | F7 | Modifier les règles sans redémarrer | règles relues dans Redis à chaque requête |
 | F8 | Statistiques globales (total, acceptées, bloquées) | Hash `stats:global` |
 | F9 | Administration : clients suivis, reset, règles, santé | routes `/admin/*` |
-| F10 | Interface de supervision | dashboard HTML/JS, rafraîchi toutes les 2 s |
+| F10 | Interface de supervision | dashboard HTML/CSS/JS (thème sombre), polling 2 s + alertes temps réel (SSE) |
 | F11 | Continuer à servir l'API si Redis tombe | mode Fail-Open |
 | F12 | Valider toutes les entrées, gérer les erreurs | 400 / 401 / 404 / 503, gestionnaires d'erreurs |
 | F13 | Bonus : fenêtre glissante, algorithme au choix | Sorted Set, `PUT /admin/algorithm` |
@@ -163,6 +163,9 @@ HTML/JavaScript sans framework (dashboard), Python 3 + `requests` + `concurrent.
 | `slidingwindow:ip:<ip>:<route>` | Sorted Set | horodatages des requêtes (fenêtre glissante) | 60 s, renouvelé à chaque requête |
 | `rules:routes` | Hash | limite par route | aucun |
 | `stats:global` | Hash | `total`, `allowed`, `blocked` | aucun |
+| `stats:sec:<seconde>` | Hash | `allowed`, `blocked` pendant une seconde (graphique) | 120 s |
+| `log:requests` | List | 50 dernières requêtes (JSON + commandes Redis exécutées) | aucun, plafonnée par `LTRIM` |
+| `alerts` | canal Pub/Sub | alerte à chaque 429 (message non stocké) | — |
 
 📷 **CAPTURE 2** — terminal : `redis-cli -n 1 --scan --pattern '*'` puis `HGETALL rules:routes`,
 `GET` et `TTL` d'un compteur, `ZRANGE … WITHSCORES` d'une fenêtre glissante.
@@ -190,6 +193,19 @@ Coût : jusqu'à `limite` éléments par client (30 au lieu d'un entier).
 `HGET` lit une règle en O(1) pour le middleware, `HGETALL` lit tout pour l'administration.
 Stocker les règles dans Redis plutôt que dans le code les rend **modifiables à chaud**.
 `HINCRBY` incrémente un champ atomiquement, en le créant à 0 si besoin.
+
+**List pour le journal.** `LPUSH` ajoute l'entrée en tête, `LTRIM 0 49` coupe le reste : c'est une
+liste plafonnée (*capped list*), toujours les 50 dernières requêtes, en mémoire constante. La List
+conserve l'ordre d'insertion, donc `LRANGE 0 49` renvoie le journal déjà trié du plus récent au plus
+ancien.
+
+**Pub/Sub pour les alertes.** À chaque 429, `PUBLISH alerts` pousse un message ; le serveur, abonné par
+`SUBSCRIBE` sur une seconde connexion (une connexion abonnée ne peut plus rien faire d'autre), le relaie
+au navigateur en Server-Sent Events. Redis ne stocke pas ces messages (*fire and forget*) :
+l'historique durable est dans `log:requests`.
+
+**Une clé par seconde pour le graphique.** `HINCRBY stats:sec:<seconde>` + `EXPIRE 120`, dans le même
+`MULTI` que `stats:global` : une petite série temporelle que Redis efface seule.
 
 Le détail complet (chaque commande, chaque fichier) est dans `docs/redis-keys.md`.
 
@@ -324,15 +340,34 @@ pipeline), `/admin/reset?scope=all|counters|stats` (SCAN + DEL, règles conserv�
 
 ### 8.5 Dashboard
 
-Page HTML/JS sans framework servie par Express : cartes Total / Acceptées / Bloquées / Taux de
-blocage, tableau des clients (IP, route, algorithme, compteur, limite, restant, TTL, état), édition des
-règles, bouton Reset, choix de l'algorithme, bannière rouge si Redis est hors ligne, rafraîchissement
-toutes les 2 s. Les données sont insérées avec `textContent` (jamais `innerHTML`) : une fausse IP
-contenant du HTML ne peut pas exécuter de script (faille XSS testée puis corrigée aussi côté serveur
-par `net.isIP`).
+Page HTML/CSS/JS sans framework (thème sombre, responsive) servie par Express ; seule dépendance
+externe : Chart.js (CDN). Elle est pensée pour **expliquer le mécanisme pendant la soutenance** :
 
-📷 **CAPTURE 6** — dashboard pendant `burst.py` : cartes, ligne rouge « BLOQUÉ », TTL.
-📷 **CAPTURE 7** — dashboard après `multi_clients.py` : trois IP 10.0.0.x, une seule bloquée.
+- **en-tête** : statut Redis (`PING` + temps de réponse), choix fenêtre fixe / glissante ;
+- **parcours d'une requête** (Bouton → Script Python → Middleware → Redis → 200 / 429), animé pendant
+  un test ;
+- **cartes** Total / Acceptées / Bloquées / Taux de blocage (`stats:global`) ;
+- **6 scénarios de test** lançables par bouton (`POST /admin/run/:scenario`) : le serveur exécute le
+  script Python (`child_process.execFile`, liste blanche, un scénario à la fois, délai maximal) et
+  renvoie un JSON ; le résultat s'affiche en **grille** (un carré par requête, vert = 200, rouge
+  hachuré = 429), barre de synthèse et verdict CONFORME / NON CONFORME ;
+- **inspecteur Redis** : pour chaque requête récente, les commandes réellement exécutées (`HGET`,
+  `INCR`, `EXPIRE`, `TTL` ou `ZREMRANGEBYSCORE`, `ZADD`, `ZCARD`…, `HINCRBY`, `PUBLISH`) et leurs
+  réponses, lues dans le journal ;
+- **clients suivis** avec barre de quota, compte à rebours du TTL et badge d'état ;
+- **graphique temps réel** (Chart.js) des requêtes acceptées / bloquées par seconde sur 60 s ;
+- **journal** des 50 dernières requêtes (List `log:requests`) ;
+- **alertes** en toast, poussées par Redis Pub/Sub puis Server-Sent Events ;
+- **comparaison fenêtre fixe / glissante** à partir du scénario Frontière ;
+- **règles par route** modifiables et bouton Reset ; **bannière rouge Fail-Open** si Redis est hors
+  ligne.
+
+Les données sont insérées avec `textContent` (jamais `innerHTML`) : une fausse IP contenant du HTML ne
+peut pas exécuter de script (faille XSS testée puis corrigée aussi côté serveur par `net.isIP`). Les
+429 sont rouges **et hachurés**, pour rester distincts des 200 pour un lecteur daltonien.
+
+📷 **CAPTURE 6** — dashboard après le scénario Burst 100 : grille 30 verts / 70 rouges, verdict, inspecteur.
+📷 **CAPTURE 7** — dashboard après Multi-clients : grille par IP, trois clients 10.0.0.x, un seul bloqué.
 📷 **CAPTURE 8** — dashboard avec la **bannière rouge** (Redis arrêté).
 
 ### 8.6 Fail-Open
@@ -361,8 +396,8 @@ Une fenêtre fixe aurait au contraire tout libéré d'un coup.
 script vérifie le serveur, remet les compteurs à zéro par l'API d'administration, lit la limite
 effective dans Redis, envoie ses requêtes et conclut par un verdict CONFORME / NON CONFORME avec un
 code de sortie exploitable. La vérification finale a été faite sur un **clone neuf** du dépôt
-(`git clone`, `npm install`, `cp .env.example .env`, `npm run init-redis`, `npm start`), sous WSL2
-Ubuntu, Redis 8.0.5, Node.js 22, Python 3.14, le 7 décembre 2026.
+(`git clone`, `npm install`, `cp .env.example .env`, `npm run init-redis`, `npm start`), dans une
+VM Ubuntu 26.04 sous VMware Workstation, Redis 8.0.5, Node.js 22, Python 3.14, le 7 décembre 2026.
 
 | Test | Scénario | Résultat mesuré | Verdict |
 |---|---|---|---|
@@ -374,6 +409,7 @@ Ubuntu, Redis 8.0.5, Node.js 22, Python 3.14, le 7 décembre 2026.
 | `panne_demo.sh` | rafale de 100 requêtes en 11 s, Redis coupé ~4 s | 56 × 200 + 5 × 429 + **39 en Fail-Open**, **0 erreur**, temps moyen 9,5 ms ; reconnexion automatique | ✅ |
 | `burst.py` (glissante) | idem en mode `sliding` | 30 × 200 + 70 × 429 ; 0,24 s (414 req/s) ; 22,5 ms en moyenne | ✅ |
 | `multi_clients.py`, `bruteforce.py` (glissante) | idem en mode `sliding` | résultats identiques | ✅ |
+| `frontiere.py` | 1 requête, attente ~57 s, 29 requêtes, passage de la frontière, 30 requêtes — fixe (10.0.9.1) et glissante (10.0.9.2) en parallèle | en 6,1 s autour de la fin de fenêtre : **fixe 59 acceptées** (≈ 2 × 30), **glissante 30** (= limite) | ✅ |
 
 📷 **CAPTURE 11** — récapitulatif coloré de `burst.py` (séquence, compteurs, verdict).
 📷 **CAPTURE 12** — fin de `reset.py` (compte à rebours, phase 3 à 200, verdict).
@@ -488,7 +524,7 @@ vers un usage en production.
 > Section obligatoire. **À relire et adapter pour qu'elle corresponde exactement à votre usage réel.**
 
 **Outil utilisé** : Claude (Anthropic), via l'assistant de développement en ligne de commande
-Claude Code, dans l'environnement WSL Ubuntu du projet.
+Claude Code, dans la VM Ubuntu 26.04 sous VMware Workstation du projet.
 
 **Méthode de travail.** Le projet a été mené étape par étape selon un plan fixé au départ (serveur et
 connexion Redis, API, middleware fenêtre fixe, Fail-Open, règles, statistiques et administration,
@@ -505,6 +541,9 @@ les documents (`README.md`, `docs/`) et le présent brouillon de rapport, à par
 charges (stack, structure, modèle de données Redis, liste des fonctionnalités et des tests imposés).
 Elle a aussi détecté et corrigé des problèmes en cours de route (faille XSS via `X-Forwarded-For`,
 erreur de port ignorée, base Redis partagée avec un autre TP).
+Dans une seconde phase, elle a refait le dashboard à partir de mon cahier des charges (organisation
+en 12 zones) : journal Redis (List), alertes Pub/Sub + SSE, inspecteur des commandes, lancement des
+scénarios depuis l'interface et scénario « Frontière ».
 
 **Ce que j'ai fait** [à compléter honnêtement, par exemple] : définition du plan et des contraintes ;
 vérification de chaque étape sur mon poste (tests `curl`, `redis-cli`, dashboard, procédure de panne

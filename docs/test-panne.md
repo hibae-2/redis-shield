@@ -27,7 +27,7 @@ sans limitation, bornée dans le temps et signalée. Mécanismes en jeu (voir `s
 
 ## 2. Procédure A — panne réelle du service Redis (démonstration principale)
 
-### Préparation : 4 terminaux WSL + le navigateur
+### Préparation : 4 terminaux de la VM Ubuntu + le navigateur
 
 | Terminal | Commande | Rôle |
 |---|---|---|

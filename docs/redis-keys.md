@@ -10,6 +10,9 @@ Toutes les clés sont dans la **base 1** (`REDIS_DB=1`) : vérification avec `re
 | `slidingwindow:ip:<ip>:<route>` | **Sorted Set** | Horodatages des requêtes (fenêtre glissante, bonus) | **60 s**, renouvelé à chaque requête | 1 par couple (IP, route) actif |
 | `rules:routes` | **Hash** | Limite par route | aucun (permanent) | 1 |
 | `stats:global` | **Hash** | Compteurs globaux total / allowed / blocked | aucun (permanent) | 1 |
+| `stats:sec:<seconde>` | **Hash** | Requêtes acceptées / bloquées pendant une seconde (graphique) | **120 s** | ≤ 120 |
+| `log:requests` | **List** | Journal des 50 dernières requêtes (JSON + commandes Redis exécutées) | aucun (taille plafonnée à 50) | 1 |
+| `alerts` | **canal Pub/Sub** (pas une clé) | Alerte temps réel à chaque 429 | — (message non stocké) | 0 clé |
 
 Exemple d'état de la base après quelques tests :
 
@@ -17,6 +20,8 @@ Exemple d'état de la base après quelques tests :
 $ redis-cli -n 1 --scan --pattern '*'
 rules:routes
 stats:global
+log:requests
+stats:sec:1797018532
 ratelimit:ip:127.0.0.1:/api/products
 ratelimit:ip:10.0.0.1:/api/products
 slidingwindow:ip:127.0.0.1:/api/data
@@ -24,7 +29,7 @@ slidingwindow:ip:127.0.0.1:/api/data
 
 ## Conventions de nommage
 
-- **Préfixe = espace de noms** : `ratelimit:`, `slidingwindow:`, `rules:`, `stats:`. Les clés d'un même
+- **Préfixe = espace de noms** : `ratelimit:`, `slidingwindow:`, `rules:`, `stats:`, `log:`. Les clés d'un même
   rôle se retrouvent avec un seul motif `SCAN MATCH ratelimit:ip:*`, et le reset ne peut toucher
   qu'aux compteurs.
 - **`ip:<ip>`** : la dimension de limitation est explicite dans la clé (on pourrait ajouter
@@ -164,7 +169,7 @@ $ redis-cli -n 1 HGETALL stats:global
 
 | Commande | Quand | Rôle |
 |---|---|---|
-| `MULTI` / `HINCRBY stats:global total 1` / `HINCRBY stats:global allowed\|blocked 1` / `EXEC` | à chaque requête `/api` limitée | incrémente les deux compteurs d'un bloc |
+| `MULTI` / `HINCRBY stats:global total 1` / `HINCRBY stats:global allowed\|blocked 1` / (+ `stats:sec:*`, voir § 5) / `EXEC` | à chaque requête `/api` limitée | incrémente les compteurs d'un bloc |
 | `HGETALL stats:global` | `GET /admin/stats` (dashboard toutes les 2 s) | lecture des 3 compteurs |
 | `DEL stats:global` | `POST /admin/reset?scope=stats\|all` | remise à zéro |
 
@@ -180,6 +185,126 @@ $ redis-cli -n 1 HGETALL stats:global
 
 ---
 
+## 5. `stats:sec:<seconde>` — Hash (graphique « requêtes par seconde »)
+
+```
+$ redis-cli -n 1 HGETALL stats:sec:1797018532
+1) "allowed"  2) "5"
+3) "blocked"  4) "2"
+$ redis-cli -n 1 TTL stats:sec:1797018532
+(integer) 97
+```
+
+`<seconde>` = horodatage Unix en secondes (`Math.floor(Date.now() / 1000)`).
+
+**Fichier** : `src/services/metricsService.js` (`recordRequest`, `getTimeline`)
+
+| Commande | Quand | Rôle |
+|---|---|---|
+| `HINCRBY stats:sec:<s> allowed\|blocked 1` | à chaque requête limitée, **dans le même `MULTI`** que `stats:global` | compte la requête dans la seconde en cours |
+| `EXPIRE stats:sec:<s> 120` | idem | la clé disparaît seule après 2 minutes |
+| Pipeline de 60 × `HMGET stats:sec:<s> allowed blocked` | `GET /admin/timeline` (dashboard) | les 60 dernières secondes en **un seul aller-retour** réseau |
+| `SCAN MATCH stats:sec:*` + `DEL` | `POST /admin/reset?scope=all` | vide le graphique |
+
+**TTL** : 120 s. Le graphique n'affiche que 60 s ; la marge évite qu'une seconde disparaisse pendant
+qu'on la lit.
+
+**Pourquoi ce choix**
+
+- Une clé **par seconde** + TTL = une série temporelle « jetable » : Redis fait le ménage, aucune
+  tâche de nettoyage, et la mémoire reste bornée (au plus ~120 petits Hash).
+- Les données viennent de Redis et non du navigateur : le graphique est juste même si le dashboard
+  était fermé pendant le test, et identique dans tous les onglets.
+- `HMGET` (plusieurs champs d'un Hash en une commande) renvoie `[nil, nil]` pour une seconde sans
+  requête : pas d'erreur, on affiche 0.
+- Alternative possible : Redis Stack propose un module **TimeSeries** ; inutile ici, et absent d'une
+  installation Redis standard.
+
+---
+
+## 6. `log:requests` — List (journal des 50 dernières requêtes)
+
+```
+$ redis-cli -n 1 LLEN log:requests
+(integer) 50
+$ redis-cli -n 1 LRANGE log:requests 0 0
+1) "{\"ts\":1797018532412,\"method\":\"POST\",\"path\":\"/api/login\",\"ip\":\"127.0.0.1\",
+    \"route\":\"/api/login\",\"status\":429,\"algorithm\":\"fixed\",\"count\":7,\"limit\":5,
+    \"resetSeconds\":60,\"ms\":6,\"trace\":[{\"cmd\":\"HGET rules:routes /api/login\",\"result\":\"5\"},
+    {\"cmd\":\"INCR ratelimit:ip:127.0.0.1:/api/login\",\"result\":\"7\"}, ...]}"
+```
+
+Chaque élément est un objet JSON : heure, méthode, URL, IP, route, **code HTTP final** (200, 401,
+429…), compteur, limite, durée, et `trace` = la liste des **commandes Redis réellement exécutées**
+pour cette requête avec leur réponse (affichée par l'**inspecteur Redis** du dashboard).
+
+**Fichier** : `src/services/journalService.js`
+
+| Commande | Quand | Rôle |
+|---|---|---|
+| `LPUSH log:requests <json>` | à la fin de chaque requête `/api` (événement `finish`) | ajoute l'entrée **en tête** (index 0) |
+| `LTRIM log:requests 0 49` | juste après, dans le même `MULTI` | garde seulement les index 0 à 49 : la liste ne dépasse jamais 50 |
+| `LRANGE log:requests 0 49` | `GET /admin/logs` (dashboard) | lit les 50 entrées, la plus récente d'abord |
+| `DEL log:requests` | `POST /admin/reset?scope=all` | vide le journal |
+
+**TTL** : aucun — c'est `LTRIM` qui borne la taille, pas le temps.
+
+**Pourquoi ce choix**
+
+- `LPUSH` + `LTRIM` est le motif classique de la **liste plafonnée** (*capped list*) : toujours les N
+  derniers événements, mémoire constante, deux commandes en O(1) amorti.
+- Une List conserve l'**ordre d'insertion** (contrairement à un Set) : `LRANGE 0 49` renvoie
+  directement les requêtes de la plus récente à la plus ancienne, sans tri.
+- `MULTI` : aucune autre écriture ne peut s'intercaler entre `LPUSH` et `LTRIM`.
+- L'écriture a lieu **après** l'envoi de la réponse HTTP (`res.on('finish')`) : le journal n'ajoute
+  aucun délai au client, et il enregistre le vrai code final (ex. 401 sur `/api/login`).
+- En cas d'erreur Redis pendant l'écriture, l'erreur est ignorée : le journal ne doit jamais faire
+  échouer l'API (même logique que le Fail-Open). Les requêtes servies en Fail-Open ne sont pas
+  journalisées.
+- Les commandes du journal lui-même (`LPUSH`, `LTRIM`) ne figurent pas dans la `trace` de l'entrée :
+  elles sont exécutées après sa construction (l'inspecteur les signale en grisé).
+
+---
+
+## 7. `alerts` — canal Pub/Sub (alertes temps réel)
+
+Ce n'est **pas une clé** : `SCAN` ne le voit pas, `DBSIZE` ne le compte pas. Un canal Pub/Sub n'existe
+que le temps de transmettre un message.
+
+**Fichiers** : `src/services/alertsService.js`, `src/services/journalService.js`
+
+```
+middleware (429) ──PUBLISH alerts──▶ Redis ──▶ connexion abonnée (SUBSCRIBE alerts)
+                                                    │
+                       navigateur ◀── SSE ──────────┘   GET /admin/events (EventSource)
+```
+
+| Commande | Quand | Rôle |
+|---|---|---|
+| `PUBLISH alerts <json>` | à chaque réponse **429** | envoie `{ts, ip, route, count, limit, retryAfter, algorithm}` à tous les abonnés ; renvoie le **nombre d'abonnés** qui l'ont reçu (visible dans l'inspecteur) |
+| `SUBSCRIBE alerts` | au démarrage du serveur, sur une **2e connexion** | reçoit chaque message et le relaie aux navigateurs en Server-Sent Events |
+
+Observer le canal à la main : `redis-cli SUBSCRIBE alerts` (dans un autre terminal), puis lancer
+`python3 tests/bruteforce.py`.
+
+**Pourquoi ce choix**
+
+- Pub/Sub **pousse** l'information au lieu d'attendre le prochain polling : l'alerte apparaît
+  instantanément dans le dashboard (toast).
+- **Deux connexions** : une connexion en mode `SUBSCRIBE` ne peut plus envoyer que des commandes
+  d'abonnement ; la connexion principale reste libre pour `INCR`, `HGET`… (`redis.duplicate()`).
+  ioredis se réabonne automatiquement après une coupure.
+- **Fire and forget** : Redis ne stocke pas les messages. Sans abonné, l'alerte est perdue
+  (`PUBLISH` renvoie 0) — acceptable pour une notification ; l'historique, lui, est dans
+  `log:requests`. Pour des messages persistants, il faudrait un **Stream** (`XADD` / `XREAD`).
+- Les canaux Pub/Sub sont **communs à toute l'instance Redis** (ils ignorent `SELECT`) : le canal
+  `alerts` n'écrit rien, ni en base 0 ni en base 1. Si un autre projet de la même instance utilisait
+  un canal `alerts`, il faudrait le préfixer (ex. `redis-shield:alerts`).
+- **SSE plutôt que WebSocket** : le flux ne va que du serveur vers le navigateur ; SSE est du HTTP
+  simple, et `EventSource` se reconnecte seul (champ `retry: 3000`).
+
+---
+
 ## Commandes transversales
 
 | Commande / mécanisme | Où | Rôle |
@@ -188,8 +313,8 @@ $ redis-cli -n 1 HGETALL stats:global
 | `AUTH <mot de passe>` | ioredis, si `REDIS_PASSWORD` est défini | authentification |
 | `PING` | `GET /admin/health` | santé de Redis + latence |
 | `SCAN <curseur> MATCH <motif> COUNT 100` | `/admin/clients`, `/admin/reset` | parcours **non bloquant** (jamais `KEYS`) |
-| Pipeline | `/admin/clients` | toutes les lectures `GET`/`TTL`/`ZCOUNT`/`PTTL` en un aller-retour réseau |
-| `MULTI` / `EXEC` | stats, fenêtre glissante, `HSETNX` | exécution groupée sans interruption |
+| Pipeline | `/admin/clients`, `/admin/timeline` | toutes les lectures `GET`/`TTL`/`ZCOUNT`/`PTTL`/`HMGET` en un aller-retour réseau |
+| `MULTI` / `EXEC` | stats, fenêtre glissante, `HSETNX`, journal (`LPUSH`+`LTRIM`) | exécution groupée sans interruption |
 
 ### Pourquoi `SCAN` et jamais `KEYS`
 
@@ -205,7 +330,7 @@ dédoublonné (`Set` JavaScript). Le reset supprime ensuite par paquets de 100 c
 |---|---|---|
 | Objectif | performance : 1 aller-retour réseau pour N commandes | cohérence : exécution d'un bloc |
 | Atomicité | non (d'autres commandes peuvent s'intercaler) | oui (aucune autre commande entre `MULTI` et `EXEC`) |
-| Usage dans le projet | lecture des clients pour le dashboard | stats, fenêtre glissante, `HSETNX` des règles |
+| Usage dans le projet | lecture des clients et du graphique pour le dashboard | stats, fenêtre glissante, `HSETNX` des règles, journal |
 
 Remarque : `MULTI/EXEC` n'annule pas les commandes en cas d'erreur (pas de *rollback*) ; il garantit
 seulement qu'elles s'exécutent sans interruption.
@@ -213,10 +338,12 @@ seulement qu'elles s'exécutent sans interruption.
 ## Fonctionnalités propres à Redis utilisées
 
 1. **Expiration automatique des clés (TTL)** : `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL` — réinitialisation
-   des compteurs sans tâche de nettoyage.
+   des compteurs et des statistiques par seconde sans tâche de nettoyage.
 2. **Opérations atomiques** : `INCR`, `HINCRBY` — comptage exact sous forte concurrence.
 3. **Sorted Sets** : `ZADD`, `ZREMRANGEBYSCORE`, `ZCARD`, `ZCOUNT`, `ZRANGE … WITHSCORES`, `ZREM` —
    fenêtre glissante triée par horodatage.
 4. **Transactions** `MULTI` / `EXEC` et **pipelining**.
 5. **Parcours incrémental** `SCAN` avec curseur.
 6. **Bases logiques** numérotées (`SELECT`) pour l'isolation des données.
+7. **Lists** : `LPUSH`, `LTRIM`, `LRANGE` — journal plafonné aux 50 dernières requêtes.
+8. **Pub/Sub** : `PUBLISH`, `SUBSCRIBE` — alertes poussées en temps réel vers le dashboard (SSE).

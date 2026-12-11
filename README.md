@@ -29,8 +29,12 @@ en cas de dépassement, et laisse Redis **réinitialiser automatiquement** les c
 - Règles **par route** stockées dans Redis (Hash `rules:routes`), modifiables **sans redémarrer**
 - Headers `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, `Retry-After`
 - Mode **Fail-Open** : si Redis tombe, l'API reste disponible (avec alerte)
-- Statistiques globales, routes d'administration et **dashboard web** temps réel
-- 5 scripts de **tests Python** avec verdict automatique + test de panne
+- Statistiques globales, routes d'administration et **dashboard web** temps réel (thème sombre)
+- **Journal** des 50 dernières requêtes dans une List Redis (`LPUSH` + `LTRIM`) et **inspecteur** des
+  commandes Redis réellement exécutées pour chaque requête
+- **Alertes temps réel** : `PUBLISH alerts` à chaque 429 → `SUBSCRIBE` côté serveur → navigateur (SSE)
+- Graphique **requêtes par seconde** (Chart.js) alimenté par des Hash `stats:sec:<seconde>` à TTL
+- 6 scripts de **tests Python** avec verdict automatique, **lançables depuis le dashboard**, + test de panne
 
 **Documentation complémentaire**
 
@@ -44,7 +48,7 @@ en cas de dépassement, et laisse Redis **réinitialiser automatiquement** les c
 
 ## Sommaire
 
-1. [Prérequis](#1-prérequis-windows--wsl2-ubuntu-sans-docker)
+1. [Prérequis](#1-prérequis-vm-ubuntu-2604-sous-vmware-workstation-sans-docker)
 2. [Installation](#2-installation)
 3. [Configuration](#3-configuration-env)
 4. [Mot de passe Redis (optionnel)](#4-mot-de-passe-redis-optionnel)
@@ -60,10 +64,10 @@ en cas de dépassement, et laisse Redis **réinitialiser automatiquement** les c
 
 ---
 
-## 1. Prérequis (Windows + WSL2 Ubuntu, sans Docker)
+## 1. Prérequis (VM Ubuntu 26.04 sous VMware Workstation, sans Docker)
 
-Le projet s'exécute **entièrement dans Ubuntu (WSL2)**, avec un Redis installé **nativement**.
-**Aucun Docker** n'est utilisé.
+Le projet s'exécute **entièrement dans une VM Ubuntu 26.04 sous VMware Workstation**, avec un Redis
+installé **nativement** (paquet apt). **Ni Docker ni WSL** ne sont utilisés.
 
 | Outil | Version testée | Vérification |
 |---|---|---|
@@ -73,17 +77,17 @@ Le projet s'exécute **entièrement dans Ubuntu (WSL2)**, avec un Redis install�
 | Python | 3.14 | `python3 --version` |
 | Git | 2.x | `git --version` |
 
-### Installer Redis dans Ubuntu (WSL)
+### Installer Redis dans la VM Ubuntu
 
 ```bash
 sudo apt update
 sudo apt install -y redis-server
-sudo service redis-server start        # WSL n'utilise pas toujours systemd : "service" fonctionne partout
-redis-cli ping                         # → PONG
+sudo systemctl enable --now redis-server   # démarre Redis maintenant ET à chaque démarrage de la VM
+redis-cli ping                             # → PONG
 ```
 
-> Redis ne démarre pas automatiquement à l'ouverture de WSL : relancer
-> `sudo service redis-server start` après chaque redémarrage de Windows.
+> La VM utilise systemd : `systemctl status redis-server` affiche l'état du service.
+> `sudo service redis-server start|stop` fonctionne aussi (utilisé dans la procédure de panne).
 
 ### Installer Node.js (si absent)
 
@@ -268,6 +272,11 @@ Retry-After: 59
 | PUT | `/admin/rules` | `{"route":"/api/login","limit":5}` — route `/api/<nom>`, limite entière 1 à 10000 |
 | GET | `/admin/algorithm` | Algorithme actif |
 | PUT | `/admin/algorithm` | `{"algorithm":"sliding"}` ou `"fixed"` |
+| GET | `/admin/logs` | Journal des 50 dernières requêtes (`LRANGE log:requests 0 49`), avec les commandes Redis exécutées |
+| GET | `/admin/timeline` | Acceptées / bloquées pour chacune des 60 dernières secondes (pipeline `HMGET stats:sec:*`) |
+| GET | `/admin/events` | Flux **Server-Sent Events** : alertes 429 reçues par `SUBSCRIBE alerts` |
+| GET | `/admin/scenarios` | Liste des 6 scénarios de test et dernier résultat |
+| POST | `/admin/run/:scenario` | Lance un script de `tests/` (`normal`, `burst`, `reset`, `multi`, `bruteforce`, `frontiere`) et renvoie le résultat JSON ; **409** si un scénario tourne déjà |
 
 Exemples :
 
@@ -276,7 +285,13 @@ curl -s localhost:3000/admin/stats
 curl -s -X PUT -H "Content-Type: application/json" -d '{"route":"/api/login","limit":3}' localhost:3000/admin/rules
 curl -s -X PUT -H "Content-Type: application/json" -d '{"algorithm":"sliding"}' localhost:3000/admin/algorithm
 curl -s -X POST "localhost:3000/admin/reset?scope=counters"
+curl -s -X POST localhost:3000/admin/run/burst              # lance burst.py et renvoie {ok, blocked, avgMs, verdict...}
+curl -sN localhost:3000/admin/events                        # écoute les alertes en direct (Ctrl+C)
 ```
+
+`POST /admin/run/:scenario` exécute `.venv/bin/python tests/<script>.py` avec `child_process.execFile`
+(sans shell, nom de scénario vérifié dans une liste blanche), **un seul scénario à la fois** et avec un
+délai maximal (30 s, 100 s pour Reset TTL, 120 s pour Frontière).
 
 > Les routes `/admin` ne sont pas authentifiées : c'est une limite assumée du prototype (voir rapport).
 
@@ -284,14 +299,32 @@ curl -s -X POST "localhost:3000/admin/reset?scope=counters"
 
 ## 8. Dashboard
 
-Ouvrir **http://localhost:3000** dans le navigateur (Windows ou WSL ; WSL2 transmet `localhost`).
+Ouvrir **http://localhost:3000** dans Firefox, dans la VM. HTML / CSS / JavaScript vanilla, thème
+sombre, responsive. Seule dépendance externe : **Chart.js** (CDN jsDelivr). Sans accès Internet,
+seul le graphique est indisponible.
 
-- cartes **Total / Acceptées / Bloquées / Taux de blocage** (`stats:global`) ;
-- **tableau des clients** : IP, route, algorithme, compteur, limite, restant, TTL, état (ligne rouge si bloqué) ;
-- **édition des règles** par route et ajout d'une nouvelle route ;
-- bouton **Reset** (avec confirmation) ; choix de l'**algorithme** ;
-- **bannière rouge** si Redis est hors ligne (ou si le serveur est injoignable) ;
-- rafraîchissement automatique toutes les **2 secondes** (polling).
+| Zone | Contenu | Source Redis |
+|---|---|---|
+| En-tête | statut Redis (`PING` + temps de réponse), choix **fenêtre fixe / glissante** | `GET /admin/health`, `PUT /admin/algorithm` |
+| Parcours d'une requête | Bouton → Script Python → Middleware → Redis → 200 / 429, animé pendant un test | journal + alertes |
+| Cartes | Total, Acceptées (200), Bloquées (429), Taux de blocage | `HGETALL stats:global` |
+| Scénarios de test | 6 boutons avec description : Usage normal, Burst 100, Reset TTL, Multi-clients, Force brute `/api/login`, Frontière | `POST /admin/run/:scenario` |
+| Résultat du test | grille (1 carré par requête : vert = 200, rouge hachuré = 429), barre de synthèse, vérifications, verdict **CONFORME / NON CONFORME** | sortie JSON du script |
+| Inspecteur Redis | pour chacune des dernières requêtes : `HGET`, `INCR`, `EXPIRE`, `TTL` (ou `ZREMRANGEBYSCORE`, `ZADD`, `ZCARD`…), `HINCRBY`, `PUBLISH` et leur réponse | `LRANGE log:requests` |
+| Clients suivis | IP, route, barre de quota compteur / limite, compte à rebours du TTL, badge OK / BLOQUÉ | `SCAN` + pipeline `GET`/`TTL` |
+| Graphique temps réel | requêtes par seconde, acceptées vs bloquées, 60 s (Chart.js) | pipeline `HMGET stats:sec:*` |
+| Journal | 50 dernières requêtes ; un clic ouvre la ligne dans l'inspecteur | `LRANGE log:requests 0 49` |
+| Alertes | toast à chaque 429 (regroupé par IP + route pendant une rafale) | `PUBLISH` / `SUBSCRIBE alerts` → SSE |
+| Fixe vs glissante | requêtes acceptées autour de la frontière de fenêtre (scénario Frontière) | résultat du scénario |
+| Règles par route | modification et ajout de règles, bouton **Reset des compteurs** | `HSET rules:routes`, `SCAN` + `DEL` |
+
+- **Bannière rouge Fail-Open** si Redis est hors ligne (ou si le serveur est injoignable) ; les boutons
+  de scénario sont alors désactivés.
+- Rafraîchissement par polling toutes les **2 s** (1 s pendant un test), alertes **instantanées** (SSE).
+- Le bouton **Reset** (`scope=all`) vide compteurs, statistiques, journal et graphique ; les règles
+  sont conservées.
+- Accessibilité : les 429 sont **rouges et hachurés** (pas seulement rouges) pour rester distincts
+  des 200 pour un daltonien ; toutes les données sont insérées avec `textContent` (anti-XSS).
 
 ---
 
@@ -309,6 +342,9 @@ redis-cli -n 1 GET "ratelimit:ip:127.0.0.1:/api/products"     # compteur fenêtr
 redis-cli -n 1 TTL "ratelimit:ip:127.0.0.1:/api/products"     # secondes restantes (-2 = expirée)
 redis-cli -n 1 ZRANGE "slidingwindow:ip:127.0.0.1:/api/products" 0 -1 WITHSCORES
 redis-cli -n 1 HSET rules:routes /api/login 3                 # modifier une règle à chaud
+redis-cli -n 1 LRANGE log:requests 0 4                        # 5 dernières entrées du journal
+redis-cli -n 1 HGETALL stats:sec:$(date +%s)                  # requêtes de la seconde en cours
+redis-cli SUBSCRIBE alerts                                    # écouter les alertes 429 en direct (Ctrl+C)
 redis-cli MONITOR                                             # toutes les commandes en direct (Ctrl+C)
 redis-cli INFO keyspace                                       # nombre de clés par base
 ```
@@ -335,6 +371,7 @@ source .venv/bin/activate         # si vous utilisez le venv
 | `python3 tests/reset.py` | 35 requêtes, attente 61 s, 1 requête (≈ 65 s) | 30 × 200 + 5 × 429 ; toujours 429 juste après ; **200 après 61 s** avec `Remaining = 29` |
 | `python3 tests/multi_clients.py` | 3 IP via `X-Forwarded-For` : 40 / 10 / 10 requêtes simultanées | 10.0.0.1 : 30 × 200 + 10 × 429 ; 10.0.0.2 et .3 : 10 × 200 ; 3 compteurs distincts dans Redis |
 | `python3 tests/bruteforce.py` | 8 mots de passe faux puis le bon sur `/api/login` | 5 × 401, **429 dès la 6e tentative**, le bon mot de passe est lui aussi refusé (429) |
+| `python3 tests/frontiere.py` | Rafale juste avant puis juste après la fin de la fenêtre, fixe et glissante en parallèle (≈ 62 s) | fixe : **59 acceptées en ~6 s** (≈ 2 × 30) ; glissante : **30** (= limite) |
 | `bash tests/panne_demo.sh` | Rafale avec coupure de Redis (voir § 11) | 0 erreur ; requêtes en Fail-Open pendant la panne ; reprise automatique |
 
 Options :
@@ -349,7 +386,13 @@ Dans `burst.py`, la séquence affichée (`.` = 200, `x` = 429, `o` = Fail-Open, 
 quelques `x` intercalés : les requêtes parallèles arrivent dans le désordre, mais le total reste
 exactement 30 / 70, preuve de l'atomicité de `INCR`.
 
-`multi_clients.py` nécessite `TRUST_PROXY=loopback` (valeur par défaut).
+`multi_clients.py` et `frontiere.py` nécessitent `TRUST_PROXY=loopback` (valeur par défaut).
+`frontiere.py` bascule l'algorithme actif pendant le test puis remet celui d'origine.
+
+**Depuis le dashboard**, les mêmes scripts se lancent par les boutons de la zone « Scénarios de test ».
+Le serveur ajoute `SHIELD_JSON=1` : le script affiche alors une dernière ligne `@@SHIELD_JSON@@ {...}`
+(codes de chaque requête, temps moyen, vérifications, verdict) que le dashboard transforme en grille.
+En ligne de commande, la sortie est inchangée.
 
 ---
 
@@ -414,18 +457,22 @@ redis-shield/
 │   │   └── slidingWindowLimiter.js        fenêtre glissante (Sorted Set) — bonus
 │   ├── routes/
 │   │   ├── apiRoutes.js                   API protégée (données fictives, validation)
-│   │   └── adminRoutes.js                 health, stats, clients, reset, rules, algorithm
+│   │   └── adminRoutes.js                 health, stats, clients, reset, rules, algorithm, logs, timeline, events, run
 │   ├── services/
-│   │   ├── metricsService.js              statistiques (MULTI/HINCRBY), clients (SCAN + pipeline), reset
-│   │   └── rulesService.js                règles par route (Hash), HSETNX au démarrage, algorithme actif
+│   │   ├── metricsService.js              statistiques (MULTI/HINCRBY), stats par seconde, clients (SCAN + pipeline), reset
+│   │   ├── rulesService.js                règles par route (Hash), HSETNX au démarrage, algorithme actif
+│   │   ├── journalService.js              journal log:requests (LPUSH/LTRIM) + trace des commandes (inspecteur)
+│   │   ├── alertsService.js               PUBLISH / SUBSCRIBE alerts + flux Server-Sent Events
+│   │   └── scenarioService.js             lancement des scripts Python (execFile, liste blanche, timeout)
 │   └── utils/rateLimitResponse.js         headers X-RateLimit-* et réponse 429
 ├── public/
-│   ├── index.html                         dashboard
-│   └── dashboard.js                       polling 2 s, rendu (textContent), actions admin
+│   ├── index.html                         dashboard (structure + icônes SVG)
+│   ├── style.css                          thème sombre, responsive
+│   └── dashboard.js                       polling, SSE, scénarios, Chart.js, rendu (textContent)
 ├── scripts/init_redis.js                  initialisation des règles par défaut
 ├── tests/
 │   ├── common.py                          fonctions partagées (couleurs, reset, verdict)
-│   ├── normal.py  burst.py  reset.py  multi_clients.py  bruteforce.py
+│   ├── normal.py  burst.py  reset.py  multi_clients.py  bruteforce.py  frontiere.py
 │   ├── panne_demo.sh                      test de panne automatique
 │   └── requirements.txt
 ├── docs/
