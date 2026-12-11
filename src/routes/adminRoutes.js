@@ -12,6 +12,8 @@
 //  GET  /admin/events   flux SSE des alertes (Redis SUBSCRIBE alerts → navigateur)
 //  GET  /admin/logs     journal des 50 dernières requêtes (LRANGE log:requests 0 49)
 //  GET  /admin/timeline requêtes acceptées / bloquées par seconde (pipeline HMGET stats:sec:*)
+//  GET  /admin/scenarios  liste des scénarios de test + dernier résultat
+//  POST /admin/run/:scenario  lance un script Python de tests/ et renvoie son résultat JSON
 //
 // Ces routes ne passent PAS par le rate limiter (elles ne sont pas sous /api).
 
@@ -21,6 +23,7 @@ const metrics = require('../services/metricsService');
 const rules = require('../services/rulesService');
 const journal = require('../services/journalService');
 const { sseHandler } = require('../services/alertsService');
+const scenarios = require('../services/scenarioService');
 
 const router = express.Router();
 
@@ -71,6 +74,11 @@ router.put('/algorithm', (req, res) => {
 // ------------------------------------------------------------
 router.get('/events', sseHandler);
 
+// GET /admin/scenarios — n'utilise pas Redis
+router.get('/scenarios', (req, res) => {
+  res.json(scenarios.listScenarios());
+});
+
 // ------------------------------------------------------------
 // Garde : les routes suivantes ont besoin de Redis.
 // S'il est déconnecté, on répond tout de suite 503 avec un message clair.
@@ -110,6 +118,29 @@ router.get('/logs', async (req, res) => {
 // ------------------------------------------------------------
 router.get('/timeline', async (req, res) => {
   res.json({ seconds: 60, points: await metrics.getTimeline(60) });
+});
+
+// ------------------------------------------------------------
+// POST /admin/run/:scenario — placé APRÈS la garde : sans Redis, les scénarios n'ont pas de sens
+// ------------------------------------------------------------
+router.post('/run/:scenario', async (req, res) => {
+  const name = req.params.scenario;
+  // Validation : seuls les noms de la liste blanche sont acceptés
+  if (!scenarios.isKnown(name)) {
+    return res.status(404).json({ error: 'Scénario inconnu', allowed: Object.keys(scenarios.SCENARIOS) });
+  }
+  // Le script interroge CE serveur, sur le port où il a reçu la requête (127.0.0.1 = loopback,
+  // indispensable pour que X-Forwarded-For soit accepté par multi_clients.py et frontiere.py)
+  const baseUrl = `http://127.0.0.1:${req.socket.localPort}`;
+  console.log(`[Admin] Scénario lancé : ${name}`);
+  try {
+    const result = await scenarios.runScenario(name, baseUrl);
+    console.log(`[Admin] Scénario ${name} terminé : ${result.verdict} (${result.ok} × 200, ${result.blocked} × 429)`);
+    res.json(result);
+  } catch (err) {
+    console.warn(`[Admin] Scénario ${name} : ${err.message}`);
+    res.status(err.status || 500).json({ error: err.message });
+  }
 });
 
 // ------------------------------------------------------------

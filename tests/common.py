@@ -6,6 +6,7 @@ Chaque script : 1) vérifie que le serveur répond, 2) remet les compteurs à z�
 CONFORME / NON CONFORME (code de sortie 0 ou 1).
 """
 
+import json
 import os
 import sys
 import time
@@ -32,6 +33,16 @@ def env(name, default=None):
         pass
     return default
 
+
+# ------------------------------------------------------------------
+# Mode "dashboard" : quand le serveur lance un scénario (POST /admin/run/:scenario),
+# il définit SHIELD_JSON=1. Le script affiche alors, en plus de son texte habituel,
+# une dernière ligne "@@SHIELD_JSON@@ {...}" que le serveur lit pour construire la grille.
+# ------------------------------------------------------------------
+JSON_MODE = os.environ.get("SHIELD_JSON") == "1"
+RESULTS = []   # chaque requête envoyée par send() : code HTTP, durée, IP simulée, étiquette
+CHECKS = []    # chaque vérification ✔ / ✘ affichée par check()
+EXTRA = {}     # données propres à un scénario (ex. comparaison fixe / glissante)
 
 # URL du serveur (modifiable : BASE_URL=http://localhost:3100 python3 tests/normal.py)
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:3000")
@@ -78,6 +89,7 @@ def check(label, condition):
     """Affiche une ligne de vérification ✔ / ✘ et renvoie le booléen."""
     mark = f"{C.GREEN}✔{C.RESET}" if condition else f"{C.RED}✘{C.RESET}"
     print(f"  {mark} {label}")
+    CHECKS.append({"label": label, "ok": bool(condition)})
     return condition
 
 
@@ -124,11 +136,21 @@ def reset_counters():
 # ------------------------------------------------------------------
 # Envoi d'une requête avec mesure du temps
 # ------------------------------------------------------------------
-def send(method, path, headers=None, json=None):
+def send(method, path, headers=None, json=None, tag=None):
     """
     Envoie une requête et renvoie un dictionnaire :
     status, durée (ms), headers utiles. status = None en cas d'erreur réseau.
+    tag : étiquette facultative (ex. "fixe" / "glissante") reprise dans le résultat JSON.
+    La requête est aussi mémorisée dans RESULTS (list.append est sûr entre threads).
     """
+    ip = (headers or {}).get("X-Forwarded-For", "127.0.0.1")
+    res = _send(method, path, headers, json)
+    RESULTS.append({"status": res["status"], "ms": round(res["ms"], 1), "ip": ip,
+                    "failOpen": res["fail_open"], "tag": tag})
+    return res
+
+
+def _send(method, path, headers=None, json=None):
     start = time.perf_counter()
     try:
         r = requests.request(method, f"{BASE_URL}{path}", headers=headers, json=json, timeout=TIMEOUT)
@@ -150,8 +172,31 @@ def send(method, path, headers=None, json=None):
 # ------------------------------------------------------------------
 # Verdict final
 # ------------------------------------------------------------------
+def json_summary(conform):
+    """Résumé lu par le serveur en mode dashboard (nombre de 200 / 429, temps moyen, verdict...)."""
+    statuses = [r["status"] for r in RESULTS]
+    counts = {}
+    for s in statuses:
+        key = str(s) if s is not None else "erreur"
+        counts[key] = counts.get(key, 0) + 1
+    times = [r["ms"] for r in RESULTS]
+    return {
+        "conform": bool(conform),
+        "total": len(RESULTS),
+        "ok": statuses.count(200),
+        "blocked": statuses.count(429),
+        "counts": counts,
+        "avgMs": round(sum(times) / len(times), 1) if times else 0,
+        "requests": RESULTS,
+        "checks": CHECKS,
+        "extra": EXTRA,
+    }
+
+
 def verdict(conform, note=""):
     """Affiche CONFORME / NON CONFORME et termine le script (code 0 ou 1)."""
+    if JSON_MODE:
+        print("@@SHIELD_JSON@@ " + json.dumps(json_summary(conform)))
     if conform:
         print(f"\n{C.BOLD}{C.GREEN}  ██ VERDICT : CONFORME ██{C.RESET} {note}\n")
         sys.exit(0)
