@@ -343,7 +343,9 @@ JSON explicite.
 Les limites (`/api/products` = 30, `/api/data` = 30, `/api/login` = 5) sont lues à chaque requête dans
 `rules:routes`. Une modification par `redis-cli -n 1 HSET rules:routes /api/login 3`, par
 `PUT /admin/rules` ou depuis le dashboard s'applique à la requête suivante, sans redémarrage.
-`npm run init-redis` rétablit les valeurs par défaut ; au démarrage, le serveur recrée les règles
+`npm run init-redis` rétablit les valeurs par défaut (`npm run demo:reset` remet en plus toute la base 1
+à zéro avant une démonstration, avec `SCAN` + `DEL` et jamais `FLUSHDB`, et refuse de tourner sur une
+autre base que la 1) ; au démarrage, le serveur recrée les règles
 manquantes avec `HSETNX`.
 
 📷 **CAPTURE 5** — terminal : `HSET rules:routes /api/data 3` puis 5 requêtes → `200 200 200 429 429`.

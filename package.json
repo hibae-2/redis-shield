@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "init-redis": "node scripts/init_redis.js"
+    "init-redis": "node scripts/init_redis.js",
+    "demo:reset": "node scripts/demo_reset.js"
   },
   "keywords": [
     "redis",

@@ -206,6 +206,27 @@ De plus, à chaque connexion à Redis, le serveur **recrée les règles manquant
 (sans écraser une règle modifiée) : le projet fonctionne même si on oublie cette étape ou si Redis
 perd ses données.
 
+
+### Remise à zéro avant une démo : `npm run demo:reset`
+
+```bash
+npm run demo:reset
+```
+
+Remet la base 1 dans l'état d'une installation neuve, **serveur allumé ou non** :
+
+| Supprimé / rétabli | Clé(s) | Commande |
+|---|---|---|
+| Compteurs des clients | `ratelimit:*`, `slidingwindow:*` | `SCAN` + `DEL` |
+| Graphique | `stats:sec:*` | `SCAN` + `DEL` |
+| Statistiques, journal, historique des tests | `stats:global`, `log:requests`, `tests:runs` | `DEL` |
+| Règles par défaut (routes ajoutées retirées) | `rules:routes` | `MULTI` `DEL` + `HSET` `EXEC` |
+
+- Affiche un tableau de ce qui a été supprimé, puis `DBSIZE` (il ne reste que `rules:routes`).
+- **Refuse de tourner** (code 2) si `REDIS_DB` n'est pas `1` : impossible d'effacer la base 0 par erreur.
+- Jamais `KEYS` ni `FLUSHDB` : seulement les préfixes du projet, avec `SCAN` (non bloquant).
+- L'algorithme choisi dans le dashboard (mémoire du serveur) n'est pas modifié.
+
 ---
 
 ## 6. Lancement
@@ -389,6 +410,7 @@ source .venv/bin/activate         # si vous utilisez le venv
 | `python3 tests/multi_clients.py` | 3 IP via `X-Forwarded-For` : 40 / 10 / 10 requêtes simultanées | 10.0.0.1 : 30 × 200 + 10 × 429 ; 10.0.0.2 et .3 : 10 × 200 ; 3 compteurs distincts dans Redis |
 | `python3 tests/bruteforce.py` | 8 mots de passe faux puis le bon sur `/api/login` | 5 × 401, **429 dès la 6e tentative**, le bon mot de passe est lui aussi refusé (429) |
 | `python3 tests/proxy.py` | 31 requêtes avec 31 fausses IP (`X-Forwarded-For`), sur des serveurs temporaires `TRUST_PROXY=false` puis `loopback` ; puis démarrage avec `true` | `false` : **429 à la 31e** (un seul compteur, 127.0.0.1) ; `loopback` : 31 × 200 ; `true` : **démarrage refusé** |
+| `python3 tests/demo_reset.py` | Ajoute une route, modifie `/api/login`, envoie 5 requêtes, lance `npm run demo:reset`, puis le relance avec `REDIS_DB=0` | règles par défaut, statistiques / journal / historique / compteurs vides ; avec `REDIS_DB=0` : **refus, code 2**, base 0 inchangée (⚠ efface l'historique des tests) |
 | `python3 tests/donnees_dashboard.py` | Réinitialise les statistiques, envoie 7 requêtes, lit `/admin/stats`, `/admin/logs`, `/admin/timeline` (1/5/15 min) et `/admin/history` | total = 7, journal = 7, `since` inchangé (`HSETNX`), 60 barres dont la somme = 7, historique trié |
 | `python3 tests/frontiere.py` | Rafale juste avant puis juste après la fin de la fenêtre, fixe et glissante en parallèle (≈ 62 s) | fixe : **59 acceptées en ~6 s** (≈ 2 × 30) ; glissante : **30** (= limite) |
 | `bash tests/panne_demo.sh` | Rafale avec coupure de Redis (voir § 11) | 0 erreur ; requêtes en Fail-Open pendant la panne ; reprise automatique |
@@ -463,7 +485,7 @@ Procédure détaillée, résultats commentés et effet de la persistance RDB :
 | `redis-cli GET ...` renvoie `(nil)` alors que le dashboard affiche des données | Oubli de `-n 1` : on interroge la base 0 |
 | `ensurepip is not available` à la création du venv | `sudo apt install python3-venv` (ou `python3.14-venv`) |
 | `ModuleNotFoundError: No module named 'requests'` | Activer le venv (`source .venv/bin/activate`) ou `sudo apt install python3-requests` |
-| Un test échoue juste après un autre | Chaque script remet les compteurs à zéro ; vérifier qu'une règle n'a pas été modifiée (`npm run init-redis`) |
+| Un test échoue juste après un autre | Chaque script remet les compteurs à zéro ; vérifier qu'une règle n'a pas été modifiée (`npm run init-redis`, ou `npm run demo:reset` pour tout remettre à zéro) |
 | Modification du `.env` sans effet | `node --watch` ne surveille pas `.env` : redémarrer le serveur (Ctrl+C puis `npm run dev`) |
 
 ---
@@ -495,7 +517,7 @@ redis-shield/
 ├── scripts/init_redis.js                  initialisation des règles par défaut
 ├── tests/
 │   ├── common.py                          fonctions partagées (couleurs, reset, verdict)
-│   ├── normal.py  burst.py  reset.py  multi_clients.py  bruteforce.py  frontiere.py  proxy.py  donnees_dashboard.py
+│   ├── normal.py  burst.py  reset.py  multi_clients.py  bruteforce.py  frontiere.py  proxy.py  donnees_dashboard.py  demo_reset.py
 │   ├── panne_demo.sh                      test de panne automatique
 │   └── requirements.txt
 ├── docs/

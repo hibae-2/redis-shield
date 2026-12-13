@@ -142,6 +142,7 @@ $ redis-cli -n 1 HGETALL rules:routes
 | `HGETALL rules:routes` | `GET /admin/rules`, `/admin/clients` | toutes les règles en une commande |
 | `HSET rules:routes <route> <limite>` | `PUT /admin/rules`, dashboard | créer / modifier une règle |
 | `HSET rules:routes r1 30 r2 30 r3 5` | `npm run init-redis` | écrit les 3 règles par défaut en une commande |
+| `MULTI` / `DEL rules:routes` / `HSET rules:routes r1 30 r2 30 r3 5` / `EXEC` | `npm run demo:reset` | retire aussi les routes ajoutées ; `MULTI` évite que le serveur lise un Hash vide entre les deux |
 | `HSETNX rules:routes <route> <limite>` (dans `MULTI`) | à chaque connexion à Redis | recrée une règle manquante **sans écraser** une règle modifiée |
 
 **TTL** : aucun — configuration permanente.
