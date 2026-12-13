@@ -58,7 +58,12 @@ function statusBadge(status) {
   return el('span', { className: `badge ${cls}` }, [icon(ic), status]);
 }
 
-const fmtTime = (ts) => new Date(ts).toLocaleTimeString('fr-FR');
+// HEURES : le serveur envoie toujours des dates ISO 8601 en UTC ("2026-12-13T19:37:23.512Z").
+// Le navigateur les convertit à SON fuseau et SON format local (toLocale…String sans locale imposée).
+// UNE seule fonction pour tout le dashboard (journal, inspecteur, badges, pied de page, historique) :
+// les heures affichées sont donc forcément cohérentes entre elles.
+const fmtTime = (iso) => new Date(iso).toLocaleTimeString();
+const fmtDateTime = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' });
 const fmtNumber = (n) => Number(n).toLocaleString('fr-FR');
 
 /**
@@ -98,10 +103,15 @@ function removeLater(node, ms) {
 // 1. En-tête : statut Redis (PING) et algorithme
 // ------------------------------------------------------------
 let redisUp = true;
+let yourIp = '?';        // IP du navigateur telle que le serveur la voit
+let trustProxy = false;  // X-Forwarded-For pris en compte ? (mode test)
 
 function renderHealth(health) {
   const pill = $('redis-pill');
-  $('last-update').textContent = `Mis à jour ${fmtTime(Date.now())}`;
+  // Heure du SERVEUR (pas l'horloge du PC) quand elle est connue
+  if (health.data && health.data.serverTime) {
+    $('last-update').textContent = `Mis à jour ${fmtTime(health.data.serverTime)} (heure du serveur)`;
+  }
 
   if (health.status === 0) {
     redisUp = false;
@@ -123,6 +133,10 @@ function renderHealth(health) {
   pill.className = 'pill up';
   $('redis-status').textContent = `Redis : ${health.data.redis.reply} · ${health.data.redis.latencyMs} ms`;
   setAlgorithmButtons(health.data.algorithm);
+  const changed = yourIp !== health.data.yourIp || trustProxy !== health.data.trustProxy;
+  yourIp = health.data.yourIp;
+  trustProxy = health.data.trustProxy;
+  if (changed) renderScenarios(); // met à jour « votre IP » et l'avertissement IP simulées
   return true;
 }
 
@@ -132,7 +146,7 @@ function setBanner(text) {
 }
 
 function setAlgorithmButtons(algorithm) {
-  document.querySelectorAll('.segmented button').forEach((b) => {
+  document.querySelectorAll('button[data-algo]').forEach((b) => {
     b.classList.toggle('active', b.dataset.algo === algorithm);
   });
   // Commandes Redis affichées dans le nœud "Redis" du parcours
@@ -180,6 +194,24 @@ function renderStats(stats) {
   $('stat-allowed').textContent = fmtNumber(stats.allowed);
   $('stat-blocked').textContent = fmtNumber(stats.blocked);
   $('stat-rate').textContent = `${String(stats.blockedRate).replace('.', ',')} %`;
+  // "since" (ISO UTC, champ de stats:global) = début de la session de statistiques
+  $('stats-since').textContent = stats.since
+    ? `Statistiques de session depuis ${fmtTime(stats.since)} (le ${new Date(stats.since).toLocaleDateString()})`
+    : 'Statistiques de session : aucune requête depuis la dernière réinitialisation';
+}
+
+/** POST /admin/reset?scope=stats → nouvelle session : stats:global, stats:sec:*, log:requests */
+async function resetStats() {
+  if (!confirm('Réinitialiser les statistiques, le graphique et le journal ?\n(Les compteurs des clients, les règles et l\'historique des tests sont conservés.)')) return;
+  const res = await api('/admin/reset?scope=stats', { method: 'POST' });
+  if (res.ok) {
+    toast('Statistiques réinitialisées', `Nouvelle session depuis ${fmtTime(res.data.since)}`);
+    seenIds = null;
+    selectedId = null;
+    refresh();
+  } else {
+    toast('Erreur', res.data.error || `HTTP ${res.status}`, 'alert');
+  }
 }
 
 // ------------------------------------------------------------
@@ -219,16 +251,99 @@ function renderScenarios() {
     if (isRunning) {
       tag = el('span', { className: 'tag', id: 'run-timer' }, '0 s');
     } else if (s.last) {
-      tag = el('span', { className: `tag ${s.last.conform ? 'pass' : 'fail'}` },
-        `${s.last.verdict} · ${fmtTime(s.last.finishedAt)}`);
+      // Dernier résultat lu dans le Stream tests:runs (date = identifiant de l'entrée)
+      tag = el('span', { className: `tag ${s.last.verdict === 'CONFORME' ? 'pass' : 'fail'}` },
+        `${s.last.verdict} · ${fmtTime(s.last.at)}`);
     }
+
+    // Tests à IP simulées : on le dit clairement, avec l'état réel du serveur
+    const simNote = s.simulatedIps
+      ? el('p', { className: `sim-note${trustProxy ? '' : ' off'}` }, trustProxy
+        ? 'IP SIMULÉES (header X-Forwarded-For) — accepté car TRUST_PROXY=loopback : mode réservé aux tests.'
+        : 'IP SIMULÉES (X-Forwarded-For) — désactivé sur ce serveur (TRUST_PROXY=false) : ce test sera ignoré.')
+      : null;
 
     container.append(el('div', { className: `scenario${isRunning ? ' running' : ''}` }, [
       el('div', { className: 'scenario-head' }, [icon(SCENARIO_ICONS[s.id] || 'play'), el('strong', {}, s.title)]),
       el('p', {}, s.description),
+      simNote,
       el('div', { className: 'scenario-foot' }, [tag, button]),
     ]));
   }
+  container.append(renderBrowserCard());
+}
+
+// ------------------------------------------------------------
+// Vraies requêtes envoyées par CE navigateur (fetch), avec SA vraie IP
+// ------------------------------------------------------------
+let browserBusy = false;
+
+function renderBrowserCard() {
+  const disabled = browserBusy || Boolean(runningScenario) || !redisUp;
+  const one = el('button', { type: 'button', className: 'btn', disabled }, [icon('play'), 'Envoyer 1 requête']);
+  const many = el('button', { type: 'button', className: 'btn ghost', disabled }, [icon('zap'), 'Envoyer 35 requêtes']);
+  one.addEventListener('click', () => sendFromBrowser(1));
+  many.addEventListener('click', () => sendFromBrowser(35));
+  return el('div', { className: 'scenario browser' }, [
+    el('div', { className: 'scenario-head' }, [icon('click'), el('strong', {}, 'Depuis mon navigateur')]),
+    el('p', {}, 'Vraies requêtes GET /api/products envoyées par cette page (fetch). Elles passent par le même limiteur et apparaissent dans le journal avec votre IP réelle.'),
+    el('span', { className: 'your-ip' }, ['Votre IP vue par le serveur : ', el('b', {}, yourIp)]),
+    el('div', { className: 'buttons' }, [one, many]),
+  ]);
+}
+
+/** Envoie n requêtes GET /api/products une par une et affiche le résultat dans la grille. */
+async function sendFromBrowser(n) {
+  browserBusy = true;
+  renderScenarios();
+  const started = performance.now();
+  const requests = [];
+  let last = null;
+  for (let i = 0; i < n; i++) {
+    const t0 = performance.now();
+    let status = null;
+    try {
+      // cache: 'no-store' : chaque clic part vraiment au serveur (pas de réponse en cache)
+      const res = await fetch('/api/products', { cache: 'no-store' });
+      status = res.status;
+      last = res;
+      await res.text();
+    } catch {
+      status = null; // erreur réseau
+    }
+    requests.push({
+      status,
+      ms: Math.round((performance.now() - t0) * 10) / 10,
+      ip: yourIp,
+      failOpen: Boolean(last && last.headers.get('X-RateLimit-Status') === 'fail-open'),
+      tag: null,
+    });
+  }
+  const counts = {};
+  for (const q of requests) counts[q.status ?? 'erreur'] = (counts[q.status ?? 'erreur'] || 0) + 1;
+  const ok = requests.filter((q) => q.status === 200).length;
+  const blocked = requests.filter((q) => q.status === 429).length;
+  const notes = [{ label: `Envoyées depuis votre navigateur, IP vue par le serveur : ${yourIp}`, info: true }];
+  if (last && last.headers.get('X-RateLimit-Limit')) {
+    const limit = Number(last.headers.get('X-RateLimit-Limit'));
+    const remaining = Number(last.headers.get('X-RateLimit-Remaining'));
+    notes.push({ label: `Après la dernière requête : X-RateLimit-Remaining = ${remaining} (limite ${limit}, réinitialisation dans ${last.headers.get('X-RateLimit-Reset')} s)`, info: true });
+  }
+  renderResult({
+    title: `Navigateur — ${n} × GET /api/products`,
+    verdict: null, // pas un test automatique : pas de verdict
+    total: n,
+    ok,
+    blocked,
+    counts,
+    avgMs: Math.round((requests.reduce((t, q) => t + q.ms, 0) / n) * 10) / 10,
+    durationMs: Math.round(performance.now() - started),
+    requests,
+    checks: notes,
+  });
+  browserBusy = false;
+  renderScenarios();
+  refresh();
 }
 
 /** POST /admin/run/:scenario — attend la fin du script Python et affiche le résultat. */
@@ -250,6 +365,7 @@ async function runScenario(id) {
   if (res.ok) {
     renderResult(res.data);
     if (id === 'frontiere') renderCompare(res.data);
+    loadHistory();
     toast(`${s.title} : ${res.data.verdict}`, `${res.data.ok} × 200 · ${res.data.blocked} × 429 · ${res.data.avgMs} ms en moyenne`);
     $('result-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } else {
@@ -280,13 +396,16 @@ function renderResult(r) {
   $('result').hidden = false;
 
   const verdict = $('verdict');
-  verdict.hidden = false;
-  verdict.className = `verdict ${r.conform ? 'pass' : 'fail'}`;
-  verdict.replaceChildren(icon(r.conform ? 'check' : 'block'), r.verdict);
+  verdict.hidden = !r.verdict; // requêtes du navigateur : pas de verdict
+  if (r.verdict) {
+    verdict.className = `verdict ${r.conform ? 'pass' : 'fail'}`;
+    verdict.replaceChildren(icon(r.conform ? 'check' : 'block'), r.verdict);
+  }
 
   const others = r.total - r.ok - r.blocked;
   $('result-meta').replaceChildren(...[
-    el('span', {}, ['Scénario : ', el('b', {}, r.title)]),
+    el('span', {}, ['Test : ', el('b', {}, r.title)]),
+    r.finishedAt ? el('span', {}, ['Terminé à ', el('b', {}, fmtTime(r.finishedAt))]) : null,
     el('span', {}, ['Requêtes : ', el('b', {}, r.total)]),
     el('span', {}, ['200 : ', el('b', {}, r.ok)]),
     el('span', {}, ['429 : ', el('b', {}, r.blocked)]),
@@ -327,8 +446,9 @@ function renderResult(r) {
     });
   }
 
-  $('result-checks').replaceChildren(...r.checks.map((c) =>
-    el('li', { className: c.ok ? 'yes' : 'no' }, [icon(c.ok ? 'check' : 'block'), c.label])));
+  $('result-checks').replaceChildren(...r.checks.map((c) => (c.info
+    ? el('li', { className: 'info' }, [icon('search'), c.label])
+    : el('li', { className: c.ok ? 'yes' : 'no' }, [icon(c.ok ? 'check' : 'block'), c.label]))));
 
   // Parcours : on affiche le bilan sur les nœuds 200 / 429
   $('flow-ok').textContent = `${r.ok} requête(s)`;
@@ -340,8 +460,8 @@ function renderResult(r) {
 // 6 + 9. Journal (List log:requests) et inspecteur Redis
 // ------------------------------------------------------------
 let journal = [];
-let selectedTs = null; // entrée affichée dans l'inspecteur (null = la plus récente)
-let lastSeenTs = 0;
+let selectedId = null; // entrée affichée dans l'inspecteur (null = la plus récente)
+let seenIds = null;    // identifiants déjà affichés (null = premier chargement)
 
 /** Famille de commande => couleur dans l'inspecteur */
 function commandKind(name) {
@@ -357,15 +477,14 @@ function renderJournal(entries) {
   $('journal-count').textContent = entries.length;
 
   // Nouvelles entrées depuis le dernier polling => on anime le parcours
-  const firstLoad = lastSeenTs === 0;
-  const fresh = firstLoad ? [] : entries.filter((e) => e.ts > lastSeenTs);
+  const fresh = seenIds === null ? [] : entries.filter((e) => !seenIds.has(e.id));
   if (fresh.length > 0) {
     const nodes = ['middleware', 'redis'];
     if (fresh.some((e) => e.status === 429)) nodes.push('ko');
     if (fresh.some((e) => e.status !== 429)) nodes.push('ok');
     flash(nodes, 900);
   }
-  if (entries.length) lastSeenTs = Math.max(lastSeenTs, entries[0].ts);
+  seenIds = new Set(entries.map((e) => e.id));
 
   const body = $('journal-body');
   body.replaceChildren();
@@ -374,9 +493,9 @@ function renderJournal(entries) {
   }
   for (const e of entries) {
     const tr = el('tr', {
-      className: `${e.ts === selectedTs ? 'selected' : ''}${fresh.includes(e) ? ' fresh' : ''}`,
+      className: `${e.id === selectedId ? 'selected' : ''}${fresh.includes(e) ? ' fresh' : ''}`,
     }, [
-      el('td', {}, fmtTime(e.ts)),
+      el('td', {}, fmtTime(e.at)),
       el('td', { className: 'mono' }, `${e.method} ${e.path}`),
       el('td', { className: 'mono' }, e.ip),
       el('td', {}, statusBadge(e.status)),
@@ -384,17 +503,17 @@ function renderJournal(entries) {
       el('td', {}, e.algorithm === 'sliding' ? 'glissante' : 'fixe'),
       el('td', {}, `${e.ms} ms`),
     ]);
-    tr.addEventListener('click', () => selectEntry(e.ts));
+    tr.addEventListener('click', () => selectEntry(e.id));
     body.append(tr);
   }
   renderInspector();
 }
 
-function selectEntry(ts) {
-  selectedTs = ts;
+function selectEntry(id) {
+  selectedId = id;
   renderInspector();
   document.querySelectorAll('#journal-body tr').forEach((tr, i) => {
-    tr.classList.toggle('selected', journal[i] && journal[i].ts === ts);
+    tr.classList.toggle('selected', journal[i] && journal[i].id === id);
   });
 }
 
@@ -403,14 +522,14 @@ function renderInspector() {
   const list = $('inspector-list');
   list.replaceChildren();
   const recent = journal.slice(0, 12);
-  const current = journal.find((e) => e.ts === selectedTs) || journal[0];
+  const current = journal.find((e) => e.id === selectedId) || journal[0];
   for (const e of recent) {
     const li = el('li', { className: e === current ? 'selected' : '' }, [
       statusBadge(e.status),
       el('span', { className: 'route' }, e.route),
-      el('span', { className: 'muted' }, fmtTime(e.ts).slice(3)),
+      el('span', { className: 'muted' }, fmtTime(e.at)),
     ]);
-    li.addEventListener('click', () => selectEntry(e.ts));
+    li.addEventListener('click', () => selectEntry(e.id));
     list.append(li);
   }
 
@@ -423,7 +542,7 @@ function renderInspector() {
   detail.append(el('div', { className: 'detail-head' }, [
     statusBadge(current.status),
     el('span', { className: 'mono' }, `${current.method} ${current.path}`),
-    el('span', { className: 'muted small' }, `IP ${current.ip} · ${current.algorithm === 'sliding' ? 'fenêtre glissante' : 'fenêtre fixe'} · ${current.ms} ms`),
+    el('span', { className: 'muted small' }, `${fmtTime(current.at)} · IP ${current.ip} · ${current.algorithm === 'sliding' ? 'fenêtre glissante' : 'fenêtre fixe'} · ${current.ms} ms`),
   ]));
   for (const c of current.trace) {
     const [name, ...args] = c.cmd.split(' ');
@@ -514,7 +633,7 @@ function initChart() {
   }
   Chart.defaults.color = '#6c757d';
   Chart.defaults.font.family = 'system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
-  const labels = Array.from({ length: 60 }, (_, i) => (i === 59 ? 'maintenant' : `-${59 - i} s`));
+  const labels = new Array(60).fill('');
   chart = new Chart($('chart'), {
     type: 'bar',
     data: {
@@ -531,22 +650,64 @@ function initChart() {
       interaction: { mode: 'index', intersect: false },
       plugins: {
         legend: { position: 'top', align: 'start', labels: { boxWidth: 12, boxHeight: 12 } },
-        tooltip: { callbacks: { footer: (items) => `Total : ${items.reduce((s, i) => s + i.parsed.y, 0)} req/s` } },
+        tooltip: { callbacks: { footer: (items) => `Total : ${items.reduce((s, i) => s + i.parsed.y, 0)} requête(s)` } },
       },
       scales: {
         x: { stacked: true, grid: { display: false }, ticks: { maxTicksLimit: 7, maxRotation: 0 } },
-        y: { stacked: true, beginAtZero: true, grid: { color: 'rgba(0,0,0,.07)' }, ticks: { precision: 0 }, title: { display: true, text: 'requêtes / s' } },
+        y: { stacked: true, beginAtZero: true, grid: { color: 'rgba(0,0,0,.07)' }, ticks: { precision: 0 }, title: { display: true, text: 'requêtes / barre' } },
       },
       datasets: { bar: { categoryPercentage: 0.9, barPercentage: 0.9 } },
     },
   });
 }
 
-function renderTimeline(points) {
+let timelineRange = 60; // secondes : 60, 300 ou 900
+
+/** data = { range, bucketSeconds, points: [{ at (ISO UTC), allowed, blocked }] } */
+function renderTimeline(data) {
   if (!chart) return;
-  chart.data.datasets[0].data = points.map((p) => p.allowed);
-  chart.data.datasets[1].data = points.map((p) => p.blocked);
+  const total = data.points.reduce((t, p) => t + p.allowed + p.blocked, 0);
+  $('chart-caption').textContent = `1 barre = ${data.bucketSeconds} s · ${total} requête(s) sur ${data.range / 60} min `
+    + '· pipeline HMGET stats:sec:<seconde>';
+  // Étiquettes = heure de début de chaque barre, à l'heure locale du navigateur
+  chart.data.labels = data.points.map((p) => fmtTime(p.at));
+  chart.data.datasets[0].data = data.points.map((p) => p.allowed);
+  chart.data.datasets[1].data = data.points.map((p) => p.blocked);
+  chart.options.scales.y.title.text = data.bucketSeconds === 1 ? 'requêtes / s' : `requêtes / ${data.bucketSeconds} s`;
   chart.update('none');
+}
+
+async function loadTimeline() {
+  const res = await api(`/admin/timeline?range=${timelineRange}`);
+  if (res.ok) renderTimeline(res.data);
+}
+
+// ------------------------------------------------------------
+// Historique des tests (Stream tests:runs, lu par XREVRANGE)
+// ------------------------------------------------------------
+async function loadHistory() {
+  const res = await api('/admin/history');
+  if (!res.ok) return;
+  const runs = res.data.runs;
+  $('history-count').textContent = runs.length;
+  const body = $('history-body');
+  body.replaceChildren();
+  if (runs.length === 0) {
+    body.append(el('tr', {}, el('td', { colSpan: 8, className: 'empty' }, 'Aucun test enregistré : lancez un scénario (XREVRANGE tests:runs + - → vide)')));
+    return;
+  }
+  for (const r of runs) {
+    body.append(el('tr', { title: `Identifiant Redis : ${r.id}` }, [
+      el('td', {}, fmtDateTime(r.at)),
+      el('td', {}, r.title),
+      el('td', {}, r.total),
+      el('td', {}, r.ok),
+      el('td', {}, r.blocked),
+      el('td', {}, r.total - r.ok - r.blocked),
+      el('td', {}, `${(r.duree_ms / 1000).toFixed(1)} s`),
+      el('td', {}, el('span', { className: `tag ${r.verdict === 'CONFORME' ? 'pass' : 'fail'}` }, r.verdict)),
+    ]));
+  }
 }
 
 // ------------------------------------------------------------
@@ -572,7 +733,7 @@ function startAlerts() {
     const node = el('div', { className: 'toast' }, [
       icon('bell'),
       el('div', {}, [
-        el('strong', {}, `429 — ${a.ip} sur ${a.route}`),
+        el('strong', {}, `429 — ${a.ip} sur ${a.route} (${fmtTime(a.at)})`),
         el('small', {}, `compteur ${a.count} / ${a.limit} · réessayer dans ${a.retryAfter} s`),
       ]),
       el('span', { className: 'times' }, '× 1'),
@@ -676,14 +837,12 @@ async function saveRule(route, value) {
   }
 }
 
-/** POST /admin/reset?scope=all → SCAN + DEL des compteurs, DEL stats:global et log:requests */
-async function resetAll() {
-  if (!confirm('Remettre à zéro les compteurs, les statistiques, le journal et le graphique ?\n(Les règles sont conservées.)')) return;
-  const res = await api('/admin/reset?scope=all', { method: 'POST' });
+/** POST /admin/reset?scope=counters → SCAN + DEL ratelimit:* et slidingwindow:* (débloque les clients) */
+async function resetCounters() {
+  if (!confirm('Supprimer les compteurs de tous les clients (ils seront débloqués) ?\n(Statistiques, journal, règles et historique sont conservés.)')) return;
+  const res = await api('/admin/reset?scope=counters', { method: 'POST' });
   if (res.ok) {
-    toast('Reset effectué', `${res.data.countersDeleted} compteur(s) supprimé(s) (SCAN + DEL)`);
-    lastSeenTs = 0;
-    selectedTs = null;
+    toast('Compteurs supprimés', `${res.data.countersDeleted} compteur(s) supprimé(s) (SCAN + DEL)`);
     refresh();
   } else {
     toast('Erreur', res.data.error || `HTTP ${res.status}`, 'alert');
@@ -701,18 +860,18 @@ async function refresh() {
     renderScenarios(); // boutons désactivés tant que Redis est hors ligne
     return;
   }
-  const [stats, clients, rules, logs, timeline] = await Promise.all([
+  const [stats, clients, rules, logs] = await Promise.all([
     api('/admin/stats'),
     api('/admin/clients'),
     api('/admin/rules'),
     api('/admin/logs'),
-    api('/admin/timeline'),
+    loadTimeline(),
+    loadHistory(),
   ]);
   if (stats.ok) renderStats(stats.data);
   if (clients.ok) renderClients(clients.data.clients);
   if (rules.ok) renderRules(rules.data.rules);
   if (logs.ok) renderJournal(logs.data.entries);
-  if (timeline.ok) renderTimeline(timeline.data.points);
 }
 
 /** Boucle de polling : 1 s pendant un test, 2 s sinon. */
@@ -753,10 +912,19 @@ function initSidebar() {
 // ------------------------------------------------------------
 // Démarrage
 // ------------------------------------------------------------
-document.querySelectorAll('.segmented button').forEach((b) => {
+document.querySelectorAll('button[data-algo]').forEach((b) => {
   b.addEventListener('click', () => changeAlgorithm(b.dataset.algo));
 });
-$('btn-reset').addEventListener('click', resetAll);
+// Sélecteur 1 min / 5 min / 15 min du graphique
+document.querySelectorAll('button[data-range]').forEach((b) => {
+  b.addEventListener('click', () => {
+    timelineRange = Number(b.dataset.range);
+    document.querySelectorAll('button[data-range]').forEach((x) => x.classList.toggle('active', x === b));
+    loadTimeline();
+  });
+});
+$('btn-reset').addEventListener('click', resetCounters);
+$('btn-reset-stats').addEventListener('click', resetStats);
 $('btn-add-rule').addEventListener('click', () => saveRule($('new-route').value.trim(), $('new-limit').value));
 
 initSidebar();

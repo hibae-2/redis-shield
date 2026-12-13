@@ -78,7 +78,10 @@ async function writeEntry(req, res) {
   if (!s || !s.ip || s.failOpen || !isRedisReady()) return;
 
   const entry = {
-    ts: Date.now(),
+    // Identifiant unique (sert au dashboard à reconnaître les nouvelles lignes)
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    // Heure en ISO 8601 UTC ("Z") : le navigateur l'affiche à SON heure locale
+    at: new Date().toISOString(),
     method: req.method,
     // URL tronquée : elle est écrite librement par le client
     path: req.originalUrl.slice(0, 80),
@@ -96,7 +99,7 @@ async function writeEntry(req, res) {
   // 429 : alerte temps réel. PUBLISH renvoie le nombre d'abonnés qui ont reçu le message.
   if (res.statusCode === 429) {
     const alert = {
-      ts: entry.ts,
+      at: entry.at,
       ip: entry.ip,
       route: entry.route,
       count: entry.count,

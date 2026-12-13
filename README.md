@@ -33,7 +33,10 @@ en cas de dépassement, et laisse Redis **réinitialiser automatiquement** les c
 - **Journal** des 50 dernières requêtes dans une List Redis (`LPUSH` + `LTRIM`) et **inspecteur** des
   commandes Redis réellement exécutées pour chaque requête
 - **Alertes temps réel** : `PUBLISH alerts` à chaque 429 → `SUBSCRIBE` côté serveur → navigateur (SSE)
-- Graphique **requêtes par seconde** (Chart.js) alimenté par des Hash `stats:sec:<seconde>` à TTL
+- Graphique **acceptées / bloquées sur 1, 5 ou 15 min** (Chart.js) alimenté par des Hash `stats:sec:<seconde>` à TTL
+- **Statistiques de session** (« depuis HH:MM », bouton « Réinitialiser les statistiques »)
+- **Historique des tests** dans un **Stream** Redis `tests:runs` (`XADD … MAXLEN ~ 200`, `XREVRANGE`)
+- Boutons « Envoyer 1 / 35 requêtes » **depuis le navigateur**, avec l'IP réelle du PC
 - 6 scripts de **tests Python** avec verdict automatique, **lançables depuis le dashboard**, + test de panne
 
 **Documentation complémentaire**
@@ -266,16 +269,19 @@ Retry-After: 59
 
 | Méthode | Route | Description |
 |---|---|---|
-| GET | `/admin/health` | État de Redis (`PING` + latence) ; **503** si indisponible |
-| GET | `/admin/stats` | `total`, `allowed`, `blocked`, `blockedRate` |
+| GET | `/admin/health` | État de Redis (`PING` + latence), `trustProxy`, `serverTime` (heure du serveur), `yourIp` (votre IP vue par le limiteur) ; **503** si indisponible |
+| GET | `/admin/stats` | `total`, `allowed`, `blocked`, `blockedRate`, `since` (début de la session) |
 | GET | `/admin/clients` | Compteurs actifs : IP, route, algorithme, compteur, limite, restant, TTL |
-| POST | `/admin/reset?scope=all\|counters\|stats` | Remise à zéro (`SCAN` + `DEL`), règles conservées |
+| POST | `/admin/reset?scope=counters` | Supprime les compteurs des clients (`SCAN` + `DEL`) : débloque tout le monde |
+| POST | `/admin/reset?scope=stats` | Nouvelle session : `stats:global`, `stats:sec:*`, `log:requests`, puis `since` = maintenant |
+| POST | `/admin/reset?scope=all` | Les deux. Règles et historique des tests toujours conservés |
 | GET | `/admin/rules` | Règles par route |
 | PUT | `/admin/rules` | `{"route":"/api/login","limit":5}` — route `/api/<nom>`, limite entière 1 à 10000 |
 | GET | `/admin/algorithm` | Algorithme actif |
 | PUT | `/admin/algorithm` | `{"algorithm":"sliding"}` ou `"fixed"` |
 | GET | `/admin/logs` | Journal des 50 dernières requêtes (`LRANGE log:requests 0 49`), avec les commandes Redis exécutées |
-| GET | `/admin/timeline` | Acceptées / bloquées pour chacune des 60 dernières secondes (pipeline `HMGET stats:sec:*`) |
+| GET | `/admin/timeline?range=60\|300\|900` | Acceptées / bloquées sur 1, 5 ou 15 min, en 60 barres (pipeline `HMGET stats:sec:*`) |
+| GET | `/admin/history` | 50 derniers tests (`XREVRANGE tests:runs + - COUNT 50`) |
 | GET | `/admin/events` | Flux **Server-Sent Events** : alertes 429 reçues par `SUBSCRIBE alerts` |
 | GET | `/admin/scenarios` | Liste des 6 scénarios de test et dernier résultat |
 | POST | `/admin/run/:scenario` | Lance un script de `tests/` (`normal`, `burst`, `reset`, `multi`, `bruteforce`, `frontiere`) et renvoie le résultat JSON ; **409** si un scénario tourne déjà |
@@ -309,12 +315,14 @@ seul le graphique est indisponible.
 |---|---|---|
 | En-tête | statut Redis (`PING` + temps de réponse), choix **fenêtre fixe / glissante** | `GET /admin/health`, `PUT /admin/algorithm` |
 | Parcours d'une requête | Bouton → Script Python → Middleware → Redis → 200 / 429, animé pendant un test | journal + alertes |
-| Cartes | Total, Acceptées (200), Bloquées (429), Taux de blocage | `HGETALL stats:global` |
-| Scénarios de test | 6 boutons avec description : Usage normal, Burst 100, Reset TTL, Multi-clients, Force brute `/api/login`, Frontière | `POST /admin/run/:scenario` |
+| Cartes | Total, Acceptées (200), Bloquées (429), Taux de blocage, « depuis HH:MM », bouton **Réinitialiser les statistiques** | `HGETALL stats:global` |
+| Scénarios de test | 6 boutons avec description : Usage normal, Burst 100, Reset TTL, Multi-clients, Force brute `/api/login`, Frontière. Multi-clients et Frontière portent la mention **IP SIMULÉES (X-Forwarded-For)** | `POST /admin/run/:scenario` |
+| Depuis mon navigateur | « Envoyer 1 requête » / « Envoyer 35 requêtes » : vrais `fetch GET /api/products`, votre IP vue par le serveur | limiteur normal |
 | Résultat du test | grille (1 carré par requête : vert = 200, rouge hachuré = 429), barre de synthèse, vérifications, verdict **CONFORME / NON CONFORME** | sortie JSON du script |
 | Inspecteur Redis | pour chacune des dernières requêtes : `HGET`, `INCR`, `EXPIRE`, `TTL` (ou `ZREMRANGEBYSCORE`, `ZADD`, `ZCARD`…), `HINCRBY`, `PUBLISH` et leur réponse | `LRANGE log:requests` |
 | Clients suivis | IP, route, barre de quota compteur / limite, compte à rebours du TTL, badge OK / BLOQUÉ | `SCAN` + pipeline `GET`/`TTL` |
-| Graphique temps réel | requêtes par seconde, acceptées vs bloquées, 60 s (Chart.js) | pipeline `HMGET stats:sec:*` |
+| Graphique temps réel | acceptées vs bloquées, sélecteur **1 min / 5 min / 15 min** (Chart.js) | pipeline `HMGET stats:sec:*` |
+| Historique des tests | date, scénario, nombre exact de 200 / 429 / autres, durée, verdict | `XREVRANGE tests:runs` |
 | Journal | 50 dernières requêtes ; un clic ouvre la ligne dans l'inspecteur | `LRANGE log:requests 0 49` |
 | Alertes | toast à chaque 429 (regroupé par IP + route pendant une rafale) | `PUBLISH` / `SUBSCRIBE alerts` → SSE |
 | Fixe vs glissante | requêtes acceptées autour de la frontière de fenêtre (scénario Frontière) | résultat du scénario |
@@ -323,8 +331,15 @@ seul le graphique est indisponible.
 - **Bannière rouge Fail-Open** si Redis est hors ligne (ou si le serveur est injoignable) ; les boutons
   de scénario sont alors désactivés.
 - Rafraîchissement par polling toutes les **2 s** (1 s pendant un test), alertes **instantanées** (SSE).
-- Le bouton **Reset** (`scope=all`) vide compteurs, statistiques, journal et graphique ; les règles
-  sont conservées.
+- **Réinitialiser les statistiques** (`scope=stats`) vide cartes, graphique et journal et démarre une
+  nouvelle session ; **Reset des compteurs** (`scope=counters`) débloque les clients. Les règles et
+  l'historique des tests sont toujours conservés.
+- **Heures** : le serveur envoie toutes les dates en ISO 8601 UTC (`2026-12-13T19:41:22.154Z`) ; le
+  navigateur les affiche à son heure locale, avec une seule fonction (journal, inspecteur, badges,
+  historique, pied de page = heure du serveur).
+- **Quelle IP ?** Les scripts Python tournent dans la VM et appellent `localhost` : le serveur les voit
+  en `127.0.0.1`. Depuis Windows (`http://192.168.146.132:3000`), la connexion passe par le réseau NAT
+  de VMware et arrive avec l'adresse de la carte VMnet8 de Windows (ex. `192.168.146.1`).
 - Accessibilité : les 429 sont **rouges et hachurés** (pas seulement rouges) pour rester distincts
   des 200 pour un daltonien ; toutes les données sont insérées avec `textContent` (anti-XSS).
 
@@ -374,6 +389,7 @@ source .venv/bin/activate         # si vous utilisez le venv
 | `python3 tests/multi_clients.py` | 3 IP via `X-Forwarded-For` : 40 / 10 / 10 requêtes simultanées | 10.0.0.1 : 30 × 200 + 10 × 429 ; 10.0.0.2 et .3 : 10 × 200 ; 3 compteurs distincts dans Redis |
 | `python3 tests/bruteforce.py` | 8 mots de passe faux puis le bon sur `/api/login` | 5 × 401, **429 dès la 6e tentative**, le bon mot de passe est lui aussi refusé (429) |
 | `python3 tests/proxy.py` | 31 requêtes avec 31 fausses IP (`X-Forwarded-For`), sur des serveurs temporaires `TRUST_PROXY=false` puis `loopback` ; puis démarrage avec `true` | `false` : **429 à la 31e** (un seul compteur, 127.0.0.1) ; `loopback` : 31 × 200 ; `true` : **démarrage refusé** |
+| `python3 tests/donnees_dashboard.py` | Réinitialise les statistiques, envoie 7 requêtes, lit `/admin/stats`, `/admin/logs`, `/admin/timeline` (1/5/15 min) et `/admin/history` | total = 7, journal = 7, `since` inchangé (`HSETNX`), 60 barres dont la somme = 7, historique trié |
 | `python3 tests/frontiere.py` | Rafale juste avant puis juste après la fin de la fenêtre, fixe et glissante en parallèle (≈ 62 s) | fixe : **59 acceptées en ~6 s** (≈ 2 × 30) ; glissante : **30** (= limite) |
 | `bash tests/panne_demo.sh` | Rafale avec coupure de Redis (voir § 11) | 0 erreur ; requêtes en Fail-Open pendant la panne ; reprise automatique |
 
@@ -479,7 +495,7 @@ redis-shield/
 ├── scripts/init_redis.js                  initialisation des règles par défaut
 ├── tests/
 │   ├── common.py                          fonctions partagées (couleurs, reset, verdict)
-│   ├── normal.py  burst.py  reset.py  multi_clients.py  bruteforce.py  frontiere.py  proxy.py
+│   ├── normal.py  burst.py  reset.py  multi_clients.py  bruteforce.py  frontiere.py  proxy.py  donnees_dashboard.py
 │   ├── panne_demo.sh                      test de panne automatique
 │   └── requirements.txt
 ├── docs/

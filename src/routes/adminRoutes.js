@@ -19,6 +19,7 @@
 
 const express = require('express');
 const { redis, isRedisReady } = require('../redisClient');
+const { getClientIp } = require('../middleware/rateLimiter');
 const metrics = require('../services/metricsService');
 const rules = require('../services/rulesService');
 const journal = require('../services/journalService');
@@ -41,6 +42,10 @@ router.get('/health', async (req, res) => {
       algorithm: rules.getAlgorithm(),
       // X-Forwarded-For est-il pris en compte ? (utilisé par les tests multi-clients et frontière)
       trustProxy: req.app.get('trust proxy') !== false,
+      // Heure du SERVEUR en ISO 8601 UTC : le dashboard affiche toutes les heures à partir du serveur
+      serverTime: new Date().toISOString(),
+      // IP de celui qui appelle, telle que le limiteur la voit (même fonction que le middleware)
+      yourIp: getClientIp(req),
     });
   } catch (err) {
     // 503 Service Unavailable : le serveur tourne mais une dépendance est en panne
@@ -76,9 +81,9 @@ router.put('/algorithm', (req, res) => {
 // ------------------------------------------------------------
 router.get('/events', sseHandler);
 
-// GET /admin/scenarios — n'utilise pas Redis
-router.get('/scenarios', (req, res) => {
-  res.json(scenarios.listScenarios());
+// GET /admin/scenarios — liste + dernier résultat (lu dans le Stream tests:runs si Redis répond)
+router.get('/scenarios', async (req, res) => {
+  res.json(await scenarios.listScenarios());
 });
 
 // ------------------------------------------------------------
@@ -119,7 +124,20 @@ router.get('/logs', async (req, res) => {
 // GET /admin/timeline — 60 dernières secondes, pour le graphique Chart.js
 // ------------------------------------------------------------
 router.get('/timeline', async (req, res) => {
-  res.json({ seconds: 60, points: await metrics.getTimeline(60) });
+  // ?range=60|300|900 (secondes) ; par défaut 60. Toute autre valeur => 400
+  const range = req.query.range === undefined ? 60 : Number(req.query.range);
+  if (!metrics.TIMELINE_RANGES.includes(range)) {
+    return res.status(400).json({ error: 'Paramètre range invalide', allowed: metrics.TIMELINE_RANGES });
+  }
+  res.json(await metrics.getTimeline(range));
+});
+
+// ------------------------------------------------------------
+// GET /admin/history — historique des tests (XREVRANGE tests:runs + - COUNT 50)
+// ------------------------------------------------------------
+router.get('/history', async (req, res) => {
+  const runs = await scenarios.getHistory(50);
+  res.json({ key: scenarios.HISTORY_KEY, count: runs.length, runs });
 });
 
 // ------------------------------------------------------------

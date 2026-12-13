@@ -208,6 +208,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
 .checks .icon { width: 16px; height: 16px; }
 .checks .yes .icon { color: var(--ok); }
 .checks .no .icon { color: var(--ko); }
+.checks .info { color: var(--text-2); }
+.checks .info .icon { color: var(--primary); }
 
 /* ---------- 6. Inspecteur ---------- */
 .inspector { display: grid; grid-template-columns: 230px 1fr; gap: 12px; min-height: 260px; }
@@ -262,6 +264,18 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
 
 /* ---------- 8. Graphique ---------- */
 .chart-box { position: relative; height: 260px; }
+.chart-caption { margin: -6px 0 8px; }
+
+/* ---------- Statistiques de session ---------- */
+.session-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: -6px; }
+
+/* ---------- Requêtes depuis le navigateur / IP simulées ---------- */
+.scenario.browser { border-style: dashed; border-color: #9ec5fe; background: #f8fbff; }
+.scenario .buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.your-ip { font-size: 12.5px; }
+.your-ip b { font-family: SFMono-Regular, Menlo, Consolas, monospace; }
+.sim-note { margin: 0; font-size: 12px; padding: 4px 8px; border-radius: 4px; background: #fff3cd; color: #664d03; border: 1px solid #ffe69c; }
+.sim-note.off { background: #e9ecef; color: var(--text-2); border-color: var(--border); }
 
 /* ---------- 11. Comparaison ---------- */
 .compare-row { margin-bottom: 26px; }

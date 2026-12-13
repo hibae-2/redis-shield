@@ -58,6 +58,7 @@
         <a href="#scenarios-panel"><svg class="icon"><use href="#i-play"/></svg> Scénarios</a>
         <a href="#result-panel"><svg class="icon"><use href="#i-grid"/></svg> Résultat</a>
         <a href="#compare-panel"><svg class="icon"><use href="#i-split"/></svg> Fixe vs glissante</a>
+        <a href="#history-panel"><svg class="icon"><use href="#i-clock"/></svg> Historique</a>
         <p class="nav-title">Redis</p>
         <a href="#inspector-panel"><svg class="icon"><use href="#i-search"/></svg> Inspecteur</a>
         <a href="#journal-panel"><svg class="icon"><use href="#i-list"/></svg> Journal</a>
@@ -167,6 +168,12 @@
         <div class="card-sub">blocked / total</div>
       </div>
     </div>
+    <div class="session-bar">
+      <span class="muted" id="stats-since">Statistiques de session</span>
+      <button type="button" class="btn ghost" id="btn-reset-stats" title="DEL stats:global log:requests + SCAN/DEL stats:sec:*">
+        <svg class="icon"><use href="#i-reset"/></svg> Réinitialiser les statistiques
+      </button>
+    </div>
 
     <!-- ============================================================
          4. Scénarios de test
@@ -237,10 +244,15 @@
            ============================================================ -->
       <section class="panel" id="chart-panel">
         <div class="panel-head">
-          <h2><svg class="icon"><use href="#i-activity"/></svg> Requêtes par seconde — 60 dernières secondes</h2>
-          <span class="muted small">pipeline HMGET stats:sec:&lt;seconde&gt;</span>
+          <h2><svg class="icon"><use href="#i-activity"/></svg> Requêtes acceptées / bloquées</h2>
+          <div class="segmented" role="group" aria-label="Période affichée" id="range-buttons">
+            <button type="button" data-range="60" class="active">1 min</button>
+            <button type="button" data-range="300">5 min</button>
+            <button type="button" data-range="900">15 min</button>
+          </div>
         </div>
-        <div class="chart-box"><canvas id="chart" aria-label="Requêtes acceptées et bloquées par seconde"></canvas></div>
+        <p class="muted small chart-caption" id="chart-caption">1 barre = 1 s · pipeline HMGET stats:sec:&lt;seconde&gt;</p>
+        <div class="chart-box"><canvas id="chart" aria-label="Requêtes acceptées et bloquées dans le temps"></canvas></div>
         <div id="chart-fallback" class="empty" hidden>Chart.js n'a pas pu être chargé (pas d'accès Internet ?) : le graphique est indisponible.</div>
       </section>
 
@@ -254,6 +266,24 @@
         <div id="compare"></div>
       </section>
     </div>
+
+    <!-- ============================================================
+         Historique des tests (Stream tests:runs)
+         ============================================================ -->
+    <section class="panel" id="history-panel">
+      <div class="panel-head">
+        <h2><svg class="icon"><use href="#i-clock"/></svg> Historique des tests <span class="count" id="history-count">0</span></h2>
+        <span class="muted small">Stream <code>tests:runs</code> — XADD à la fin de chaque scénario, lu par XREVRANGE</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Date</th><th>Scénario</th><th>Requêtes</th><th>200</th><th>429</th><th>Autres</th><th>Durée</th><th>Verdict</th></tr>
+          </thead>
+          <tbody id="history-body"></tbody>
+        </table>
+      </div>
+    </section>
 
     <!-- ============================================================
          9. Journal des 50 dernières requêtes (List log:requests)
@@ -279,8 +309,8 @@
     <section class="panel" id="rules-panel">
       <div class="panel-head">
         <h2><svg class="icon"><use href="#i-sliders"/></svg> Règles par route</h2>
-        <button type="button" class="btn danger" id="btn-reset">
-          <svg class="icon"><use href="#i-reset"/></svg> Reset des compteurs
+        <button type="button" class="btn danger" id="btn-reset" title="SCAN + DEL ratelimit:* et slidingwindow:* — débloque tous les clients">
+          <svg class="icon"><use href="#i-reset"/></svg> Reset des compteurs (débloquer)
         </button>
       </div>
       <p class="muted small">Hash <code>rules:routes</code> — relu par <code>HGET</code> à chaque requête : une modification

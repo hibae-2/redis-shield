@@ -165,10 +165,11 @@ HTML/JavaScript sans framework (dashboard), Python 3 + `requests` + `concurrent.
 | `ratelimit:ip:<ip>:<route>` | String (entier) | compteur de la fenêtre fixe | 60 s, fixé à la 1re requête |
 | `slidingwindow:ip:<ip>:<route>` | Sorted Set | horodatages des requêtes (fenêtre glissante) | 60 s, renouvelé à chaque requête |
 | `rules:routes` | Hash | limite par route | aucun |
-| `stats:global` | Hash | `total`, `allowed`, `blocked` | aucun |
-| `stats:sec:<seconde>` | Hash | `allowed`, `blocked` pendant une seconde (graphique) | 120 s |
+| `stats:global` | Hash | `total`, `allowed`, `blocked`, `since` (début de session) | aucun |
+| `stats:sec:<seconde>` | Hash | `allowed`, `blocked` pendant une seconde (graphique) | 960 s |
 | `log:requests` | List | 50 dernières requêtes (JSON + commandes Redis exécutées) | aucun, plafonnée par `LTRIM` |
 | `alerts` | canal Pub/Sub | alerte à chaque 429 (message non stocké) | — |
+| `tests:runs` | Stream | historique des scénarios de test | aucun, plafonné par `MAXLEN ~ 200` |
 
 📷 **CAPTURE 2** — terminal : `redis-cli -n 1 --scan --pattern '*'` puis `HGETALL rules:routes`,
 `GET` et `TTL` d'un compteur, `ZRANGE … WITHSCORES` d'une fenêtre glissante.
@@ -207,8 +208,20 @@ ancien.
 au navigateur en Server-Sent Events. Redis ne stocke pas ces messages (*fire and forget*) :
 l'historique durable est dans `log:requests`.
 
-**Une clé par seconde pour le graphique.** `HINCRBY stats:sec:<seconde>` + `EXPIRE 120`, dans le même
-`MULTI` que `stats:global` : une petite série temporelle que Redis efface seule.
+**Une clé par seconde pour le graphique.** `HINCRBY stats:sec:<seconde>` + `EXPIRE 960`, dans le même
+`MULTI` que `stats:global` : une petite série temporelle que Redis efface seule après 16 min, ce qui
+permet d'afficher 1, 5 ou 15 min.
+
+**Stream pour l'historique des tests.** À la fin de chaque scénario, `XADD tests:runs MAXLEN ~ 200 *`
+enregistre le scénario, le nombre de 200 et de 429, la durée et le verdict. L'identifiant de chaque
+entrée (`<millisecondes>-<n°>`) est attribué par Redis : c'est la date exacte du test, et les entrées
+sont triées par construction. `XREVRANGE` relit les plus récentes. Contrairement à la List du journal,
+les entrées ont des champs nommés et peuvent être lues par période ; `MAXLEN ~` borne la taille.
+
+**Statistiques de session.** Le champ `since` de `stats:global` est écrit par `HSETNX` (seulement s'il
+n'existe pas) dans le même `MULTI` que les compteurs : il marque la première requête de la session. Le
+bouton « Réinitialiser les statistiques » supprime les statistiques, le graphique et le journal, puis
+réécrit `since` : les chiffres affichés correspondent ainsi exactement aux tentatives de la session.
 
 Le détail complet (chaque commande, chaque fichier) est dans `docs/redis-keys.md`.
 
@@ -338,7 +351,8 @@ manquantes avec `HSETNX`.
 ### 8.4 Statistiques et administration
 
 `/admin/health` (PING, 503 si Redis est indisponible), `/admin/stats`, `/admin/clients` (SCAN +
-pipeline), `/admin/reset?scope=all|counters|stats` (SCAN + DEL, règles conservées),
+pipeline), `/admin/reset?scope=all|counters|stats` (SCAN + DEL, règles et historique conservés),
+`/admin/history` (`XREVRANGE tests:runs`), `/admin/timeline?range=60|300|900`,
 `/admin/rules` (GET / PUT validé), `/admin/algorithm` (GET / PUT).
 
 ### 8.5 Dashboard

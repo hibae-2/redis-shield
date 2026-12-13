@@ -17,6 +17,12 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const { redis } = require('../redisClient');
+
+// Historique des tests : un Redis STREAM (journal d'événements en ajout seul).
+// Chaque entrée a un identifiant "<millisecondes>-<n°>" attribué par Redis = sa date exacte.
+const HISTORY_KEY = 'tests:runs';
+const HISTORY_MAX = 200;
 
 const ROOT = path.join(__dirname, '..', '..');
 const TESTS_DIR = path.join(ROOT, 'tests');
@@ -48,7 +54,8 @@ const SCENARIOS = {
   multi: {
     script: 'multi_clients.py',
     title: 'Multi-clients',
-    description: '3 IP simulées (X-Forwarded-For) en même temps : seule 10.0.0.1 (40 requêtes) est bloquée.',
+    description: '3 IP SIMULÉES (10.0.0.1 à .3, header X-Forwarded-For) en même temps : seule 10.0.0.1 (40 requêtes) est bloquée.',
+    simulatedIps: true,
     timeoutMs: 30000,
   },
   bruteforce: {
@@ -60,16 +67,63 @@ const SCENARIOS = {
   frontiere: {
     script: 'frontiere.py',
     title: 'Frontière',
-    description: 'Rafale juste avant et juste après la fin de la fenêtre : la fixe accepte ≈ 2 × la limite, la glissante non. ≈ 62 s.',
+    description: 'Rafale juste avant et juste après la fin de la fenêtre : la fixe accepte ≈ 2 × la limite, la glissante non. IP simulées 10.0.9.x. ≈ 62 s.',
+    simulatedIps: true,
     timeoutMs: 120000,
   },
 };
 
 let running = null; // nom du scénario en cours, ou null
-const lastResults = {}; // dernier résultat de chaque scénario (en mémoire)
 
-/** Liste des scénarios pour le dashboard (sans les noms de fichiers). */
-function listScenarios() {
+/**
+ * Enregistre le résultat d'un scénario dans le Stream.
+ * XADD tests:runs MAXLEN ~ 200 * champ valeur …
+ *  - "*"        : Redis choisit l'identifiant = heure actuelle en ms + numéro de séquence
+ *  - MAXLEN ~ 200 : garde environ les 200 dernières entrées ("~" = coupe par blocs entiers,
+ *                   plus rapide qu'une coupe exacte ; la taille peut dépasser 200 de quelques unités)
+ * Un Stream n'accepte que des chaînes : les nombres sont convertis, l'objet "extra" en JSON.
+ */
+async function saveRun(result) {
+  const fields = [
+    'scenario', result.scenario,
+    'title', result.title,
+    'total', result.total,
+    'ok', result.ok,
+    'blocked', result.blocked,
+    'verdict', result.verdict,
+    'duree_ms', result.durationMs,
+    'avg_ms', result.avgMs,
+  ];
+  if (result.extra && Object.keys(result.extra).length > 0) {
+    fields.push('extra', JSON.stringify(result.extra)); // ex. comparaison fixe / glissante
+  }
+  return redis.xadd(HISTORY_KEY, 'MAXLEN', '~', HISTORY_MAX, '*', ...fields);
+}
+
+/** Transforme une entrée de Stream [id, [champ, valeur, …]] en objet lisible. */
+function parseRun([id, flat]) {
+  const run = { id };
+  for (let i = 0; i < flat.length; i += 2) run[flat[i]] = flat[i + 1];
+  // La date vient de l'identifiant : "1797018732051-0" → 1797018732051 ms
+  run.at = new Date(Number(id.split('-')[0])).toISOString();
+  for (const n of ['total', 'ok', 'blocked', 'duree_ms']) run[n] = Number(run[n]);
+  run.avg_ms = Number(run.avg_ms);
+  run.extra = run.extra ? JSON.parse(run.extra) : null;
+  return run;
+}
+
+/**
+ * Les `count` derniers tests, du plus récent au plus ancien.
+ * XREVRANGE tests:runs + - COUNT n : parcourt le Stream à l'envers ("+" = fin, "-" = début).
+ */
+async function getHistory(count = 50) {
+  const entries = await redis.xrevrange(HISTORY_KEY, '+', '-', 'COUNT', count);
+  return entries.map(parseRun);
+}
+
+/** Liste des scénarios pour le dashboard + dernier résultat de chacun (lu dans le Stream). */
+async function listScenarios() {
+  const history = await getHistory(HISTORY_MAX).catch(() => []); // Redis indisponible : pas d'historique
   return {
     running,
     scenarios: Object.entries(SCENARIOS).map(([id, s]) => ({
@@ -77,7 +131,9 @@ function listScenarios() {
       title: s.title,
       description: s.description,
       timeoutMs: s.timeoutMs,
-      last: lastResults[id] || null,
+      simulatedIps: Boolean(s.simulatedIps),
+      // XREVRANGE renvoie le plus récent d'abord : le premier trouvé est le dernier lancé
+      last: history.find((run) => run.scenario === id) || null,
     })),
   };
 }
@@ -140,16 +196,19 @@ function runScenario(name, baseUrl) {
         const result = {
           scenario: name,
           title: s.title,
-          finishedAt: Date.now(),
+          finishedAt: new Date().toISOString(), // ISO 8601 UTC
           durationMs,
           ...parsed,
         };
         result.verdict = result.conform ? 'CONFORME' : 'NON CONFORME';
-        lastResults[name] = result;
-        resolve(result);
+        // Historique dans Redis. Une erreur d'écriture ne doit pas faire perdre le résultat.
+        saveRun(result)
+          .then((id) => { result.historyId = id; })
+          .catch((e) => console.warn(`[Scénarios] XADD ${HISTORY_KEY} impossible : ${e.message}`))
+          .finally(() => resolve(result));
       },
     );
   });
 }
 
-module.exports = { SCENARIOS, listScenarios, isKnown, runScenario };
+module.exports = { SCENARIOS, HISTORY_KEY, listScenarios, isKnown, runScenario, getHistory };

@@ -9,10 +9,11 @@ Toutes les clés sont dans la **base 1** (`REDIS_DB=1`) : vérification avec `re
 | `ratelimit:ip:<ip>:<route>` | **String** (entier) | Compteur de la fenêtre fixe | **60 s**, fixé à la 1re requête | 1 par couple (IP, route) actif |
 | `slidingwindow:ip:<ip>:<route>` | **Sorted Set** | Horodatages des requêtes (fenêtre glissante, bonus) | **60 s**, renouvelé à chaque requête | 1 par couple (IP, route) actif |
 | `rules:routes` | **Hash** | Limite par route | aucun (permanent) | 1 |
-| `stats:global` | **Hash** | Compteurs globaux total / allowed / blocked | aucun (permanent) | 1 |
-| `stats:sec:<seconde>` | **Hash** | Requêtes acceptées / bloquées pendant une seconde (graphique) | **120 s** | ≤ 120 |
+| `stats:global` | **Hash** | Statistiques de session : total / allowed / blocked + `since` (début) | aucun (permanent) | 1 |
+| `stats:sec:<seconde>` | **Hash** | Requêtes acceptées / bloquées pendant une seconde (graphique 1 / 5 / 15 min) | **960 s** (16 min) | ≤ 960 |
 | `log:requests` | **List** | Journal des 50 dernières requêtes (JSON + commandes Redis exécutées) | aucun (taille plafonnée à 50) | 1 |
 | `alerts` | **canal Pub/Sub** (pas une clé) | Alerte temps réel à chaque 429 | — (message non stocké) | 0 clé |
+| `tests:runs` | **Stream** | Historique des scénarios de test (résultat de chaque exécution) | aucun (plafonné à ~200 entrées) | 1 |
 
 Exemple d'état de la base après quelques tests :
 
@@ -160,20 +161,26 @@ $ redis-cli -n 1 HGETALL rules:routes
 
 ```
 $ redis-cli -n 1 HGETALL stats:global
-1) "total"    2) "261"
-3) "allowed"  4) "168"
-5) "blocked"  6) "93"
+1) "since"    2) "2026-12-13T19:41:22.154Z"
+3) "total"    4) "347"
+5) "allowed"  6) "228"
+7) "blocked"  8) "119"
 ```
+
+`since` = début de la **session de statistiques**, en ISO 8601 UTC (le `Z` final = fuseau UTC).
+Le dashboard l'affiche « depuis HH:MM » à l'heure locale du navigateur.
 
 **Fichier** : `src/services/metricsService.js`
 
 | Commande | Quand | Rôle |
 |---|---|---|
 | `MULTI` / `HINCRBY stats:global total 1` / `HINCRBY stats:global allowed\|blocked 1` / (+ `stats:sec:*`, voir § 5) / `EXEC` | à chaque requête `/api` limitée | incrémente les compteurs d'un bloc |
-| `HGETALL stats:global` | `GET /admin/stats` (dashboard toutes les 2 s) | lecture des 3 compteurs |
-| `DEL stats:global` | `POST /admin/reset?scope=stats\|all` | remise à zéro |
+| `HSETNX stats:global since <maintenant>` | dans le même `MULTI`, à chaque requête | écrit `since` **seulement s'il n'existe pas** (1re requête d'une session) ; sinon ne fait rien et renvoie 0 |
+| `HGETALL stats:global` | `GET /admin/stats` (dashboard toutes les 2 s) | lecture des compteurs et de `since` |
+| `DEL stats:global log:requests` + `SCAN`/`DEL stats:sec:*` + `HSET stats:global since <maintenant>` | `POST /admin/reset?scope=stats\|all` (bouton « Réinitialiser les statistiques ») | nouvelle session : cartes, graphique et journal repartent de zéro |
 
-**TTL** : aucun — cumul depuis le dernier reset.
+**TTL** : aucun — cumul depuis le début de la session (`since`). Le reset des statistiques ne touche
+ni aux compteurs des clients, ni aux règles, ni à l'historique des tests (`tests:runs`).
 
 **Pourquoi ce choix**
 
@@ -202,17 +209,18 @@ $ redis-cli -n 1 TTL stats:sec:1797018532
 | Commande | Quand | Rôle |
 |---|---|---|
 | `HINCRBY stats:sec:<s> allowed\|blocked 1` | à chaque requête limitée, **dans le même `MULTI`** que `stats:global` | compte la requête dans la seconde en cours |
-| `EXPIRE stats:sec:<s> 120` | idem | la clé disparaît seule après 2 minutes |
-| Pipeline de 60 × `HMGET stats:sec:<s> allowed blocked` | `GET /admin/timeline` (dashboard) | les 60 dernières secondes en **un seul aller-retour** réseau |
-| `SCAN MATCH stats:sec:*` + `DEL` | `POST /admin/reset?scope=all` | vide le graphique |
+| `EXPIRE stats:sec:<s> 960` | idem | la clé disparaît seule après 16 minutes |
+| Pipeline de 60, 300 ou 900 × `HMGET stats:sec:<s> allowed blocked` | `GET /admin/timeline?range=60\|300\|900` (sélecteur 1 / 5 / 15 min) | toutes les secondes de la période en **un seul aller-retour** réseau ; le serveur les regroupe en 60 barres (1 s, 5 s ou 15 s par barre) |
+| `SCAN MATCH stats:sec:*` + `DEL` | `POST /admin/reset?scope=stats\|all` | vide le graphique |
 
-**TTL** : 120 s. Le graphique n'affiche que 60 s ; la marge évite qu'une seconde disparaisse pendant
-qu'on la lit.
+**TTL** : 960 s. Le graphique affiche au plus 15 min (900 s) ; la minute de marge évite qu'une seconde
+disparaisse pendant qu'on la lit.
 
 **Pourquoi ce choix**
 
 - Une clé **par seconde** + TTL = une série temporelle « jetable » : Redis fait le ménage, aucune
-  tâche de nettoyage, et la mémoire reste bornée (au plus ~120 petits Hash).
+  tâche de nettoyage, et la mémoire reste bornée (au plus ~960 petits Hash, un seul par seconde
+  ayant reçu au moins une requête).
 - Les données viennent de Redis et non du navigateur : le graphique est juste même si le dashboard
   était fermé pendant le test, et identique dans tous les onglets.
 - `HMGET` (plusieurs champs d'un Hash en une commande) renvoie `[nil, nil]` pour une seconde sans
@@ -305,6 +313,58 @@ Observer le canal à la main : `redis-cli SUBSCRIBE alerts` (dans un autre termi
 
 ---
 
+## 8. `tests:runs` — Stream (historique des tests)
+
+```
+$ redis-cli -n 1 XRANGE tests:runs - +
+1) 1) "1797190883544-0"
+   2)  1) "scenario"  2) "normal"     3) "title"    4) "Usage normal"
+       5) "total"     6) "20"         7) "ok"       8) "20"
+       9) "blocked"  10) "0"         11) "verdict" 12) "CONFORME"
+      13) "duree_ms" 14) "1301"      15) "avg_ms"  16) "13.2"
+2) 1) "1797190885156-0"
+   2) …
+```
+
+**Qu'est-ce qu'un Stream ?** Un **journal d'événements en ajout seul** (*append-only log*), introduit
+dans Redis 5. Chaque entrée est un petit ensemble de couples champ → valeur, comme un Hash, et porte
+un **identifiant** `<millisecondes>-<numéro>` attribué par Redis :
+
+- `1797190883544-0` = heure Unix en millisecondes (13/12/2026 19:41:23,544 UTC) + numéro de séquence
+  (0, 1, 2… si plusieurs entrées arrivent dans la même milliseconde) ;
+- les identifiants sont **toujours croissants** : le Stream est trié par date, sans index à gérer ;
+- la date de chaque test vient donc de Redis lui-même, pas d'un champ ajouté à la main.
+
+**Fichier** : `src/services/scenarioService.js` (`saveRun`, `getHistory`, `listScenarios`)
+
+| Commande | Quand | Rôle |
+|---|---|---|
+| `XADD tests:runs MAXLEN ~ 200 * scenario … total … ok … blocked … verdict … duree_ms … avg_ms …` | à la fin de chaque scénario lancé depuis le dashboard | ajoute une entrée ; `*` = Redis choisit l'identifiant ; `MAXLEN ~ 200` garde environ les 200 dernières |
+| `XREVRANGE tests:runs + - COUNT 50` | `GET /admin/history` (panneau « Historique des tests ») | les 50 plus récentes, **de la plus récente à la plus ancienne** (`+` = fin, `-` = début) |
+| `XREVRANGE tests:runs + - COUNT 200` | `GET /admin/scenarios` | dernier résultat de chaque scénario (badge « CONFORME · HH:MM:SS ») |
+| `XRANGE tests:runs - +` / `XLEN tests:runs` | à la main (`redis-cli`) | tout lire dans l'ordre chronologique / compter les entrées |
+
+**`MAXLEN ~ 200`** : sans limite, un Stream grossit indéfiniment. `MAXLEN 200` couperait exactement à
+200 entrées ; avec `~` (« environ »), Redis ne supprime que des **blocs entiers** de son stockage
+interne : c'est plus rapide, et le Stream peut contenir quelques entrées de plus que 200.
+
+**TTL** : aucun. L'historique survit à « Réinitialiser les statistiques » et au reset des compteurs.
+
+**Pourquoi un Stream et pas une List ?**
+
+| | List (`log:requests`) | Stream (`tests:runs`) |
+|---|---|---|
+| Contenu d'une entrée | une chaîne (ici du JSON) | des champs nommés, lisibles dans `redis-cli` |
+| Date | à stocker soi-même | dans l'identifiant, attribuée par Redis |
+| Lecture par période | non (seulement par position) | oui : `XRANGE tests:runs 1797190880000 1797190890000` |
+| Plafond | `LTRIM 0 49` (commande séparée) | `MAXLEN ~ 200` dans le même `XADD` |
+| Lecteurs multiples | non | oui, avec des *consumer groups* (`XREADGROUP`, non utilisé ici) |
+
+Le journal des requêtes reste une List : 50 entrées, lues toujours en entier, très fréquentes. Les
+tests sont des **événements datés** qu'on veut garder et relire par date : c'est le rôle d'un Stream.
+
+---
+
 ## Commandes transversales
 
 | Commande / mécanisme | Où | Rôle |
@@ -330,7 +390,7 @@ dédoublonné (`Set` JavaScript). Le reset supprime ensuite par paquets de 100 c
 |---|---|---|
 | Objectif | performance : 1 aller-retour réseau pour N commandes | cohérence : exécution d'un bloc |
 | Atomicité | non (d'autres commandes peuvent s'intercaler) | oui (aucune autre commande entre `MULTI` et `EXEC`) |
-| Usage dans le projet | lecture des clients et du graphique pour le dashboard | stats, fenêtre glissante, `HSETNX` des règles, journal |
+| Usage dans le projet | lecture des clients et du graphique pour le dashboard | stats (+ `HSETNX since`), fenêtre glissante, `HSETNX` des règles, journal |
 
 Remarque : `MULTI/EXEC` n'annule pas les commandes en cas d'erreur (pas de *rollback*) ; il garantit
 seulement qu'elles s'exécutent sans interruption.
@@ -343,6 +403,7 @@ seulement qu'elles s'exécutent sans interruption.
 3. **Sorted Sets** : `ZADD`, `ZREMRANGEBYSCORE`, `ZCARD`, `ZCOUNT`, `ZRANGE … WITHSCORES`, `ZREM` —
    fenêtre glissante triée par horodatage.
 4. **Transactions** `MULTI` / `EXEC` et **pipelining**.
+5. **Streams** : `XADD … MAXLEN ~`, `XRANGE`, `XREVRANGE`, `XLEN` — historique daté des tests.
 5. **Parcours incrémental** `SCAN` avec curseur.
 6. **Bases logiques** numérotées (`SELECT`) pour l'isolation des données.
 7. **Lists** : `LPUSH`, `LTRIM`, `LRANGE` — journal plafonné aux 50 dernières requêtes.
