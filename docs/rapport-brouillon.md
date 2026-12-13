@@ -150,8 +150,11 @@ HTML/JavaScript sans framework (dashboard), Python 3 + `requests` + `concurrent.
 - **Base Redis dédiée** (`REDIS_DB=1`) : l'instance Redis du poste contenait déjà les données d'un
   autre travail dans la base 0 ; le projet travaille dans la base 1, ce qui garantit que ses
   opérations de maintenance ne peuvent pas y toucher.
-- **`trust proxy = loopback`** : l'en-tête `X-Forwarded-For` (IP d'origine derrière un proxy) n'est
-  pris en compte que pour les connexions locales ; un client distant ne peut pas falsifier son IP.
+- **`trust proxy` désactivé par défaut** : l'en-tête `X-Forwarded-For` (IP d'origine derrière un
+  proxy) est écrit librement par le client ; le croire permettrait de changer d'IP à chaque requête et
+  de contourner la limite. Il est ignoré par défaut (`TRUST_PROXY=false`), activable en `loopback`
+  (connexions locales seulement) pour les tests multi-clients ; `true` est refusé au démarrage.
+  Prouvé par `tests/proxy.py` (31 fausses IP → 429 à la 31e requête).
 - Les routes `/admin` ne passent pas par le rate limiter (le dashboard interroge le serveur toutes
   les 2 s et consommerait sinon son propre quota).
 

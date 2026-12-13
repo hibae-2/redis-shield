@@ -129,12 +129,20 @@ function runScenario(name, baseUrl) {
           return reject(err);
         }
 
+        const parsed = JSON.parse(line.slice(MARKER.length));
+        // Test ignoré (ex. TRUST_PROXY désactivé) : 412 Precondition Failed + la raison
+        if (parsed.skipped) {
+          const err = new Error(`Test ignoré : ${parsed.reason}`);
+          err.status = 412;
+          return reject(err);
+        }
+
         const result = {
           scenario: name,
           title: s.title,
           finishedAt: Date.now(),
           durationMs,
-          ...JSON.parse(line.slice(MARKER.length)),
+          ...parsed,
         };
         result.verdict = result.conform ? 'CONFORME' : 'NON CONFORME';
         lastResults[name] = result;

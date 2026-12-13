@@ -43,6 +43,8 @@ en cas de dépassement, et laisse Redis **réinitialiser automatiquement** les c
 | [`docs/redis-keys.md`](docs/redis-keys.md) | Modèle de données Redis : chaque clé, type, commandes, TTL, justification |
 | [`docs/test-panne.md`](docs/test-panne.md) | Procédure et résultats du test de panne (Fail-Open) |
 | [`docs/conformite.md`](docs/conformite.md) | Exigences du sujet → fichier / test qui les prouve |
+| [`docs/audit.md`](docs/audit.md) | Audit de sécurité et de conformité, plan des corrections |
+| [`docs/limites.md`](docs/limites.md) | Limites connues et ce qu'on ferait en production |
 
 ---
 
@@ -140,7 +142,7 @@ code.** `.env` est exclu de Git par `.gitignore` ; seul `.env.example` (sans sec
 | `RATE_LIMIT_WINDOW` | `60` | Durée de la fenêtre, en secondes |
 | `RATE_LIMIT_ALGORITHM` | `fixed` | `fixed` (fenêtre fixe) ou `sliding` (fenêtre glissante) |
 | `DEMO_USERNAME` / `DEMO_PASSWORD` | `demo` / `changez-moi` | Compte **fictif** pour `/api/login` |
-| `TRUST_PROXY` | `loopback` | `X-Forwarded-For` accepté seulement depuis la machine locale ; `false` = jamais |
+| `TRUST_PROXY` | `false` | `X-Forwarded-For` ignoré (le plus sûr). `loopback` = accepté depuis la machine locale, **à activer pour `multi_clients.py` et `frontiere.py`** ; `true` est refusé au démarrage. Voir [`docs/limites.md`](docs/limites.md) |
 
 ### Base Redis dédiée (`REDIS_DB=1`)
 
@@ -371,6 +373,7 @@ source .venv/bin/activate         # si vous utilisez le venv
 | `python3 tests/reset.py` | 35 requêtes, attente 61 s, 1 requête (≈ 65 s) | 30 × 200 + 5 × 429 ; toujours 429 juste après ; **200 après 61 s** avec `Remaining = 29` |
 | `python3 tests/multi_clients.py` | 3 IP via `X-Forwarded-For` : 40 / 10 / 10 requêtes simultanées | 10.0.0.1 : 30 × 200 + 10 × 429 ; 10.0.0.2 et .3 : 10 × 200 ; 3 compteurs distincts dans Redis |
 | `python3 tests/bruteforce.py` | 8 mots de passe faux puis le bon sur `/api/login` | 5 × 401, **429 dès la 6e tentative**, le bon mot de passe est lui aussi refusé (429) |
+| `python3 tests/proxy.py` | 31 requêtes avec 31 fausses IP (`X-Forwarded-For`), sur des serveurs temporaires `TRUST_PROXY=false` puis `loopback` ; puis démarrage avec `true` | `false` : **429 à la 31e** (un seul compteur, 127.0.0.1) ; `loopback` : 31 × 200 ; `true` : **démarrage refusé** |
 | `python3 tests/frontiere.py` | Rafale juste avant puis juste après la fin de la fenêtre, fixe et glissante en parallèle (≈ 62 s) | fixe : **59 acceptées en ~6 s** (≈ 2 × 30) ; glissante : **30** (= limite) |
 | `bash tests/panne_demo.sh` | Rafale avec coupure de Redis (voir § 11) | 0 erreur ; requêtes en Fail-Open pendant la panne ; reprise automatique |
 
@@ -386,7 +389,11 @@ Dans `burst.py`, la séquence affichée (`.` = 200, `x` = 429, `o` = Fail-Open, 
 quelques `x` intercalés : les requêtes parallèles arrivent dans le désordre, mais le total reste
 exactement 30 / 70, preuve de l'atomicité de `INCR`.
 
-`multi_clients.py` et `frontiere.py` nécessitent `TRUST_PROXY=loopback` (valeur par défaut).
+`multi_clients.py` et `frontiere.py` simulent plusieurs IP avec `X-Forwarded-For` : ils nécessitent
+`TRUST_PROXY=loopback` dans `.env` (puis redémarrer le serveur). Sinon ils s'arrêtent avec
+« TEST IGNORÉ » (code de sortie 3), et le dashboard affiche la raison.
+`proxy.py` lance ses propres serveurs temporaires (ports 3101 à 3103) : il fonctionne quel que soit
+le `.env`.
 `frontiere.py` bascule l'algorithme actif pendant le test puis remet celui d'origine.
 
 **Depuis le dashboard**, les mêmes scripts se lancent par les boutons de la zone « Scénarios de test ».
@@ -472,7 +479,7 @@ redis-shield/
 ├── scripts/init_redis.js                  initialisation des règles par défaut
 ├── tests/
 │   ├── common.py                          fonctions partagées (couleurs, reset, verdict)
-│   ├── normal.py  burst.py  reset.py  multi_clients.py  bruteforce.py  frontiere.py
+│   ├── normal.py  burst.py  reset.py  multi_clients.py  bruteforce.py  frontiere.py  proxy.py
 │   ├── panne_demo.sh                      test de panne automatique
 │   └── requirements.txt
 ├── docs/

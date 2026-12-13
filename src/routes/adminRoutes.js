@@ -39,6 +39,8 @@ router.get('/health', async (req, res) => {
       status: 'ok',
       redis: { connected: true, reply: pong, latencyMs: Date.now() - start },
       algorithm: rules.getAlgorithm(),
+      // X-Forwarded-For est-il pris en compte ? (utilisé par les tests multi-clients et frontière)
+      trustProxy: req.app.get('trust proxy') !== false,
     });
   } catch (err) {
     // 503 Service Unavailable : le serveur tourne mais une dépendance est en panne

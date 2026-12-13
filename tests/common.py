@@ -111,6 +111,28 @@ def check_server():
     return health
 
 
+def skip(reason):
+    """
+    Test IMPOSSIBLE dans la configuration actuelle (ce n'est pas un échec) :
+    message clair et code de sortie 3 (0 = conforme, 1 = non conforme, 2 = serveur injoignable).
+    """
+    print(f"\n{C.BOLD}{C.YELLOW}  ██ TEST IGNORÉ ██{C.RESET} {reason}\n")
+    if JSON_MODE:
+        print("@@SHIELD_JSON@@ " + json.dumps({"skipped": True, "reason": reason}))
+    sys.exit(3)
+
+
+def require_trust_proxy(health):
+    """
+    Les tests qui simulent plusieurs IP envoient le header X-Forwarded-For.
+    Le serveur ne le prend en compte que si TRUST_PROXY=loopback (désactivé par défaut).
+    Sans cela, toutes les requêtes compteraient pour 127.0.0.1 : on arrête proprement.
+    """
+    if not health.get("trustProxy"):
+        skip("X-Forwarded-For est ignoré par le serveur. Mettez TRUST_PROXY=loopback dans .env, "
+             "redémarrez le serveur, puis relancez ce test.")
+
+
 def get_limit(route):
     """Lit la limite actuelle d'une route via GET /admin/rules (rules:routes dans Redis)."""
     try:

@@ -47,13 +47,24 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
 // "trust proxy" : faut-il croire le header X-Forwarded-For pour connaître l'IP du client ?
-// Derrière un proxy (Nginx, load balancer), toutes les requêtes viennent de l'IP du proxy :
-// sans ce réglage, TOUS les clients partageraient le même compteur.
-// Valeur "loopback" : on ne croit X-Forwarded-For QUE si la connexion vient de 127.0.0.1/::1
-// (le proxy local, ou nos scripts de test). Un client distant ne peut donc pas falsifier son IP.
-// TRUST_PROXY=false désactive complètement (req.ip = IP réelle de la connexion TCP).
-const trustProxy = process.env.TRUST_PROXY ?? 'loopback';
-app.set('trust proxy', trustProxy === 'false' ? false : trustProxy);
+// Ce header est écrit LIBREMENT par le client : le croire sans raison permettrait à un attaquant
+// de changer d'IP à chaque requête et d'obtenir un compteur neuf à chaque fois (limite contournée).
+// Il n'est utile que derrière un proxy (Nginx…), où toutes les connexions viennent du proxy.
+//
+// Valeurs acceptées (variable TRUST_PROXY du .env) :
+//  - absente, vide ou "false" : JAMAIS (valeur par défaut) → req.ip = IP réelle de la connexion TCP
+//  - "loopback" : seulement si la connexion vient de 127.0.0.1 / ::1 (proxy local, tests multi-clients)
+//  - une liste d'IP de proxys, ex. "10.0.0.5" ou "10.0.0.5,10.0.0.6"
+//  - "true" est REFUSÉ : il ferait confiance à n'importe qui.
+function parseTrustProxy(value) {
+  const v = (value || '').trim();
+  if (v === '' || v === 'false') return false;
+  if (v === 'true') {
+    throw new Error('TRUST_PROXY=true est refusé : tout client pourrait choisir son IP. Utilisez false, loopback ou l\'IP du proxy.');
+  }
+  return v; // "loopback" ou liste d'IP : Express sait les interpréter
+}
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 
 // 2) Middleware qui lit le corps des requêtes JSON (utile pour /api/login et /admin/rules).
 //    Après ce middleware, le JSON envoyé par le client est disponible dans req.body.

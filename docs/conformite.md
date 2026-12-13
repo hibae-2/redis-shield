@@ -14,7 +14,7 @@ Légende : ✅ conforme · ⚠️ conforme avec une limite documentée
 |---|---|---|---|
 | A1 | Limitation des requêtes **par utilisateur / adresse IP / période** | ✅ | Clé `ratelimit:ip:<ip>:<route>` avec fenêtre de 60 s — `src/middleware/rateLimiter.js:70-72` ; test `multi_clients.py` (3 IP, compteurs indépendants) |
 | A2 | Basée sur **Redis** | ✅ | `src/redisClient.js` (ioredis) ; toutes les données dans Redis : `docs/redis-keys.md` |
-| A3 | Architecture **client Web → middleware → Redis → API REST protégée** | ✅ | `src/server.js:71` `app.use('/api', rateLimiter, apiRoutes)` ; schéma : `README.md` |
+| A3 | Architecture **client Web → middleware → Redis → API REST protégée** | ✅ | `src/server.js:86` `app.use('/api', rateLimiter, apiRoutes)` ; schéma : `README.md` |
 | A4 | Limite **configurable : 30 requêtes / minute** | ✅ | `RATE_LIMIT_DEFAULT=30`, `RATE_LIMIT_WINDOW=60` (`.env.example`) ; règles par route dans le Hash `rules:routes` (`/api/products=30`, `/api/data=30`, `/api/login=5`), modifiables à chaud (`PUT /admin/rules`, dashboard) |
 | A5 | Réponse **HTTP 429** en cas de dépassement | ✅ | `src/utils/rateLimitResponse.js:28` ; `burst.py` : 70 × 429 |
 | A6 | Header **Retry-After** | ✅ | `src/utils/rateLimitResponse.js:27` ; `burst.py` vérifie sa présence (`Retry-After: 60`) ; `bruteforce.py` l'affiche |
@@ -101,7 +101,7 @@ Légende : ✅ conforme · ⚠️ conforme avec une limite documentée
 | `PUT /admin/rules` : route `/api/<nom>`, limite entière 1–10000 → sinon 400 | ✅ | `adminRoutes.js:116-118` ; `rulesService.js:36` (`parseLimit`) |
 | `POST /admin/reset` : `scope` ∈ {all, counters, stats} → sinon 400 | ✅ | `adminRoutes.js:92-98` |
 | `PUT /admin/algorithm` : `fixed` ou `sliding` → sinon 400 | ✅ | `adminRoutes.js:61` |
-| JSON mal formé → 400 | ✅ | `server.js:86` |
+| JSON mal formé → 400 | ✅ | `server.js:97` |
 | Adresse IP (`X-Forwarded-For`) validée (`net.isIP`) — anti-XSS | ✅ | `rateLimiter.js:38` ; affichage par `textContent` (fonction `el()` de `dashboard.js`) |
 | Règle corrompue dans Redis → limite par défaut | ✅ | `rulesService.js:36` (`parseLimit`) |
 | `REDIS_DB` non entier → refus de démarrer | ✅ | `redisClient.js:23` |
@@ -117,8 +117,8 @@ Légende : ✅ conforme · ⚠️ conforme avec une limite documentée
 | Reconnexion automatique | ✅ | `redisClient.js:54` (`retryStrategy`) ; logs de `panne_demo.sh` |
 | Événement `error` d'ioredis écouté (pas de crash) | ✅ | `redisClient.js:73` (`redis.on('error')`) |
 | Règles perdues → recréées (`HSETNX`) à la reconnexion | ✅ | `server.js:26` ; `rulesService.js:95` |
-| Route inconnue → 404 JSON ; exception → 500 JSON | ✅ | `server.js:75,86` |
-| Port déjà utilisé → message clair et arrêt | ✅ | `server.js:100` |
+| Route inconnue → 404 JSON ; exception → 500 JSON | ✅ | `server.js:89,96` |
+| Port déjà utilisé → message clair et arrêt | ✅ | `server.js:111` |
 | Mot de passe Redis manquant → `NOAUTH` loggé + Fail-Open | ✅ | testé avec un Redis `requirepass` temporaire (README § 4) |
 | `.env` incomplet pour le login → 500 explicite | ✅ | `apiRoutes.js:115` |
 
@@ -185,7 +185,7 @@ Légende : ✅ conforme · ⚠️ conforme avec une limite documentée
 | Choix de l'algorithme par variable d'environnement **et** route admin | ✅ | `RATE_LIMIT_ALGORITHM` ; `PUT /admin/algorithm` ; dashboard |
 | Test de panne documenté (Fail-Open prouvé) | ✅ | `docs/test-panne.md` ; `tests/panne_demo.sh` |
 | Protection force brute sur `/api/login` | ✅ | `bruteforce.py` : bloqué à la 6e tentative |
-| `trust proxy` sécurisé (`loopback`) | ✅ | `server.js:56` |
+| `trust proxy` désactivé par défaut, `true` refusé | ✅ | `server.js:67` (`parseTrustProxy`) ; `tests/proxy.py` |
 
 ## E. Limites connues (documentées dans le rapport)
 

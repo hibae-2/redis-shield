@@ -7,7 +7,7 @@ de 0 d'un coup). Il obtient ainsi presque 2 × la limite en quelques secondes.
 La fenêtre glissante compte les 60 DERNIÈRES secondes à tout instant : impossible.
 
 Les deux algorithmes sont testés EN MÊME TEMPS sur /api/data, avec deux IP simulées
-(X-Forwarded-For) pour avoir des compteurs séparés :
+(X-Forwarded-For, accepté seulement si TRUST_PROXY=loopback) pour avoir des compteurs séparés :
   - 10.0.9.1 → fenêtre fixe       (clé ratelimit:ip:10.0.9.1:/api/data)
   - 10.0.9.2 → fenêtre glissante  (clé slidingwindow:ip:10.0.9.2:/api/data)
 L'algorithme actif est basculé (PUT /admin/algorithm) avant chaque paquet, puis
@@ -28,7 +28,7 @@ import time
 import requests
 
 from common import (BASE_URL, TIMEOUT, EXTRA, C, title, info, warn, check, check_server,
-                    get_limit, reset_counters, send, verdict)
+                    require_trust_proxy, get_limit, reset_counters, send, verdict)
 
 ROUTE = "/api/data"
 CLIENTS = {"fixed": "10.0.9.1", "sliding": "10.0.9.2"}
@@ -62,7 +62,7 @@ def accepted(results):
 
 
 title(f"TEST FRONTIÈRE — fenêtre fixe vs glissante sur {ROUTE}")
-check_server()
+require_trust_proxy(check_server())
 original_algo = requests.get(f"{BASE_URL}/admin/algorithm", timeout=TIMEOUT).json()["algorithm"]
 reset_counters()
 limit = get_limit(ROUTE) or 30

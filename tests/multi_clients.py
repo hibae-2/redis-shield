@@ -1,8 +1,8 @@
 """
 multi_clients.py — Plusieurs clients : chaque adresse IP a son propre compteur.
 
-On simule 3 clients grâce au header X-Forwarded-For (le serveur l'accepte depuis
-localhost grâce à app.set('trust proxy', 'loopback')) :
+On simule 3 clients grâce au header X-Forwarded-For. Le serveur ne l'accepte que si
+TRUST_PROXY=loopback dans .env (désactivé par défaut) ; sinon le test est IGNORÉ (code 3) :
   - 10.0.0.1 : client abusif, 40 requêtes → 30 × 200 + 10 × 429
   - 10.0.0.2 : client normal, 10 requêtes → 10 × 200
   - 10.0.0.3 : client normal, 10 requêtes → 10 × 200
@@ -16,13 +16,14 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
-from common import BASE_URL, TIMEOUT, C, title, info, check, check_server, get_limit, reset_counters, send, verdict
+from common import (BASE_URL, TIMEOUT, C, title, info, check, check_server, require_trust_proxy,
+                    get_limit, reset_counters, send, verdict)
 
 ROUTE = "/api/products"
 CLIENTS = {"10.0.0.1": 40, "10.0.0.2": 10, "10.0.0.3": 10}
 
 title("TEST MULTI-CLIENTS — 3 adresses IP distinctes")
-check_server()
+require_trust_proxy(check_server())
 reset_counters()
 limit = get_limit(ROUTE) or 30
 
