@@ -86,6 +86,13 @@
             <span class="dot"></span>
             <span id="redis-status">Redis : …</span>
           </div>
+          <label class="small muted">Trafic</label>
+          <!-- Filtre de source : cartes, graphique, journal et inspecteur (par défaut : trafic réel) -->
+          <div class="segmented" role="group" aria-label="Source du trafic affiché">
+            <button type="button" data-source="real" title="Requêtes SANS le header X-Traffic-Source: test">Réel</button>
+            <button type="button" data-source="test" title="Requêtes des scripts tests/*.py (header X-Traffic-Source: test)">Tests</button>
+            <button type="button" data-source="all" class="active" title="Réel + tests">Tout</button>
+          </div>
           <label class="small muted">Algorithme</label>
           <div class="segmented" role="group" aria-label="Algorithme de limitation">
             <button type="button" data-algo="fixed" title="String + INCR / EXPIRE / TTL">Fenêtre fixe</button>
@@ -144,13 +151,23 @@
     </section>
 
     <!-- ============================================================
-         3. Cartes (HGETALL stats:global)
+         3. Cartes (HGETALL stats:real / stats:test, selon le filtre « Trafic »)
          ============================================================ -->
-    <div class="cards">
+    <!-- Filtre « Réel » sans aucune requête réelle : message à la place des cartes à zéro -->
+    <div class="notice" id="real-empty" hidden>
+      <svg class="icon"><use href="#i-search"/></svg>
+      <div>
+        <strong id="real-empty-title">Aucune requête réelle.</strong>
+        <p>Les scénarios sont comptés dans <b>Tests</b>. Pour du trafic réel : ouvrez
+          <a id="real-empty-link" href="/api/products" target="_blank" rel="noopener">http://&lt;IP de la VM&gt;:3000/api/products</a>
+          ou utilisez la carte « Depuis mon navigateur ».</p>
+      </div>
+    </div>
+    <div class="cards" id="cards">
       <div class="card">
         <div class="card-label"><svg class="icon"><use href="#i-activity"/></svg> Total</div>
         <div class="card-value" id="stat-total">0</div>
-        <div class="card-sub">HGET stats:global total</div>
+        <div class="card-sub" id="stat-key">HGETALL stats:real</div>
       </div>
       <div class="card accent-ok">
         <div class="card-label"><svg class="icon"><use href="#i-check"/></svg> Acceptées (200)</div>
@@ -170,8 +187,8 @@
     </div>
     <div class="session-bar">
       <span class="muted" id="stats-since">Statistiques de session</span>
-      <button type="button" class="btn ghost" id="btn-reset-stats" title="DEL stats:global log:requests + SCAN/DEL stats:sec:*">
-        <svg class="icon"><use href="#i-reset"/></svg> Réinitialiser les statistiques
+      <button type="button" class="btn ghost" id="btn-reset-stats" title="DEL stats:<source> log:<source> + HDEL des champs <source> de stats:sec:*">
+        <svg class="icon"><use href="#i-reset"/></svg> <span id="btn-reset-stats-label">Réinitialiser les statistiques (réel)</span>
       </button>
     </div>
 
@@ -252,7 +269,11 @@
           </div>
         </div>
         <p class="muted small chart-caption" id="chart-caption">1 barre = 1 s · pipeline HMGET stats:sec:&lt;seconde&gt;</p>
-        <div class="chart-box"><canvas id="chart" aria-label="Requêtes acceptées et bloquées dans le temps"></canvas></div>
+        <div class="chart-box">
+          <canvas id="chart" aria-label="Requêtes acceptées et bloquées dans le temps"></canvas>
+          <!-- Aucune donnée sur la période : message au lieu d'axes vides -->
+          <div class="chart-empty" id="chart-empty" hidden></div>
+        </div>
         <div id="chart-fallback" class="empty" hidden>Chart.js n'a pas pu être chargé (pas d'accès Internet ?) : le graphique est indisponible.</div>
       </section>
 
@@ -286,17 +307,17 @@
     </section>
 
     <!-- ============================================================
-         9. Journal des 50 dernières requêtes (List log:requests)
+         9. Journal des 50 dernières requêtes (Lists log:real / log:test)
          ============================================================ -->
     <section class="panel" id="journal-panel">
       <div class="panel-head">
         <h2><svg class="icon"><use href="#i-list"/></svg> Journal <span class="count" id="journal-count">0</span></h2>
-        <span class="muted small">LPUSH log:requests + LTRIM 0 49 — cliquer une ligne pour l'inspecter</span>
+        <span class="muted small" id="journal-caption">LPUSH log:real + LTRIM 0 49 — cliquer une ligne pour l'inspecter</span>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Heure</th><th>Requête</th><th>IP</th><th>Code</th><th>Compteur</th><th>Algo</th><th>Durée</th></tr>
+            <tr><th>Heure</th><th>Source</th><th>Requête</th><th>IP</th><th>Code</th><th>Compteur</th><th>Algo</th><th>Durée</th></tr>
           </thead>
           <tbody id="journal-body"></tbody>
         </table>

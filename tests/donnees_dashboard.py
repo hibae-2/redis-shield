@@ -1,14 +1,14 @@
 """
 donnees_dashboard.py — Les chiffres du dashboard sont-ils exacts ?
 
-Vérifie, en passant uniquement par l'API d'administration :
-  1. Réinitialiser les statistiques => total = 0 et "since" = une date ISO récente (stats:global)
-  2. 7 requêtes envoyées           => total = 7 exactement, et le journal (log:requests) en contient 7
-  3. Graphique 1 / 5 / 15 min      => 60 barres, dont la somme vaut 7 ; range=42 refusé (400)
-  4. Historique (Stream tests:runs) => GET /admin/history renvoie des entrées triées de la plus récente
-     à la plus ancienne, avec des dates ISO
+Vérifie, en passant uniquement par l'API d'administration, sur le trafic de TEST :
+  1. Réinitialiser les stats de test => test.total = 0 et "since" = une date ISO récente (stats:test)
+  2. 7 requêtes marquées « test »    => test.total = 7, journal de test (log:test) = 7,
+                                        et les statistiques RÉELLES (stats:real) n'ont pas bougé
+  3. Graphique 1 / 5 / 15 min        => 60 barres, dont la somme (source=test) vaut 7 ; range=42 → 400
+  4. Historique (Stream tests:runs)  => entrées triées de la plus récente à la plus ancienne
 
-ATTENTION : ce test remet les statistiques de session à zéro (pas l'historique des tests).
+Ne touche JAMAIS aux statistiques réelles (reset avec scope=test uniquement).
 Usage : python3 tests/donnees_dashboard.py
 """
 
@@ -20,7 +20,7 @@ from common import BASE_URL, title, info, check, check_server, reset_counters, s
 
 N = 7
 
-title("TEST DONNÉES DU DASHBOARD — statistiques de session, graphique, historique")
+title("TEST DONNÉES DU DASHBOARD — trafic de test séparé, graphique, historique")
 check_server()
 reset_counters()
 
@@ -34,28 +34,33 @@ def parse_iso(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-# 1. Nouvelle session de statistiques
-reset = requests.post(f"{BASE_URL}/admin/reset?scope=stats", timeout=5).json()
-stats = get("/admin/stats").json()
+# 1. Nouvelle session de statistiques DE TEST (le trafic réel est conservé)
+real_before = get("/admin/stats").json()["real"]
+reset = requests.post(f"{BASE_URL}/admin/reset?scope=test", timeout=5).json()
+stats = get("/admin/stats").json()["test"]
 info(f"Après réinitialisation : {stats}")
 age = (datetime.now(timezone.utc) - parse_iso(stats["since"])).total_seconds() if stats.get("since") else 999
-c1 = check("Statistiques à zéro et « since » = maintenant (ISO UTC)",
+c1 = check("Statistiques de test à zéro et « since » = maintenant (ISO UTC)",
            stats["total"] == 0 and stats["since"] == reset["since"] and abs(age) < 5)
 
-# 2. N requêtes réelles => les compteurs et le journal doivent valoir exactement N
+# 2. N requêtes (send() ajoute X-Traffic-Source: test) => test = N exactement, réel inchangé
 for _ in range(N):
     send("GET", "/api/products")
-stats = get("/admin/stats").json()
-logs = get("/admin/logs").json()
-info(f"Après {N} requêtes : total={stats['total']} allowed={stats['allowed']} journal={logs['count']}")
-c2 = check(f"stats:global total = {N} et allowed = {N}", stats["total"] == N and stats["allowed"] == N)
-c3 = check(f"Journal log:requests = {N} entrées", logs["count"] == N)
+all_stats = get("/admin/stats").json()
+stats = all_stats["test"]
+logs = get("/admin/logs?source=test").json()
+info(f"Après {N} requêtes : test.total={stats['total']} test.allowed={stats['allowed']} journal test={logs['count']}")
+info(f"Trafic réel avant / après : {real_before['total']} / {all_stats['real']['total']}")
+c2 = check(f"stats:test total = {N} et allowed = {N}, stats:real inchangé",
+           stats["total"] == N and stats["allowed"] == N and all_stats["real"]["total"] == real_before["total"])
+c3 = check(f"Journal log:test = {N} entrées, toutes marquées « test »",
+           logs["count"] == N and all(e["source"] == "test" for e in logs["entries"]))
 c4 = check("Le « since » ne change pas pendant la session (HSETNX)", stats["since"] == reset["since"])
 
 # 3. Graphique : 60 barres pour chaque plage, total = N
 ok_ranges = True
 for rng in (60, 300, 900):
-    t = get(f"/admin/timeline?range={rng}").json()
+    t = get(f"/admin/timeline?range={rng}&source=test").json()
     total = sum(p["allowed"] + p["blocked"] for p in t["points"])
     info(f"Graphique {rng // 60} min : {len(t['points'])} barres de {t['bucketSeconds']} s, {total} requête(s)")
     ok_ranges = ok_ranges and len(t["points"]) == 60 and total == N and t["bucketSeconds"] == rng // 60

@@ -172,10 +172,17 @@ def send(method, path, headers=None, json=None, tag=None):
     return res
 
 
+# Toutes les requêtes des scripts de test portent ce header : le serveur les compte dans
+# stats:test / log:test, et les statistiques du trafic RÉEL (stats:real) restent propres.
+TEST_HEADERS = {"X-Traffic-Source": "test"}
+
+
 def _send(method, path, headers=None, json=None):
     start = time.perf_counter()
     try:
-        r = requests.request(method, f"{BASE_URL}{path}", headers=headers, json=json, timeout=TIMEOUT)
+        # {**TEST_HEADERS, **headers} : on ajoute le marquage aux headers propres au test (X-Forwarded-For…)
+        r = requests.request(method, f"{BASE_URL}{path}", headers={**TEST_HEADERS, **(headers or {})},
+                             json=json, timeout=TIMEOUT)
         elapsed = (time.perf_counter() - start) * 1000
         return {
             "status": r.status_code,

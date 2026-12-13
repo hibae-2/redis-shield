@@ -166,7 +166,7 @@ Légende : ✅ conforme · ⚠️ conforme avec une limite documentée
 | Exigence | Statut | Preuve |
 |---|---|---|
 | Modèle documenté : clé, type, commandes, TTL, justification | ✅ | `docs/redis-keys.md` |
-| Modèle imposé respecté (`ratelimit:ip:<ip>:<route>`, `slidingwindow:…`, `rules:routes`, `stats:global`) | ✅ | `docs/redis-keys.md` |
+| Modèle imposé respecté (`ratelimit:ip:<ip>:<route>`, `slidingwindow:…`, `rules:routes`, `stats:real` / `stats:test`) | ✅ | `docs/redis-keys.md` |
 
 ## C. Contraintes d'environnement
 

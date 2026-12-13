@@ -62,7 +62,7 @@ Cette question soulève plusieurs difficultés techniques :
 | F5 | Informer le client de son quota | headers `X-RateLimit-Limit / Remaining / Reset` |
 | F6 | Réinitialisation automatique des compteurs | TTL Redis (`EXPIRE`) |
 | F7 | Modifier les règles sans redémarrer | règles relues dans Redis à chaque requête |
-| F8 | Statistiques globales (total, acceptées, bloquées) | Hash `stats:global` |
+| F8 | Statistiques (total, acceptées, bloquées), séparées trafic réel / tests | Hash `stats:real`, `stats:test` |
 | F9 | Administration : clients suivis, reset, règles, santé | routes `/admin/*` |
 | F10 | Interface de supervision | dashboard HTML/CSS/JS (style classique, thème clair), polling 2 s + alertes temps réel (SSE) |
 | F11 | Continuer à servir l'API si Redis tombe | mode Fail-Open |
@@ -165,9 +165,9 @@ HTML/JavaScript sans framework (dashboard), Python 3 + `requests` + `concurrent.
 | `ratelimit:ip:<ip>:<route>` | String (entier) | compteur de la fenêtre fixe | 60 s, fixé à la 1re requête |
 | `slidingwindow:ip:<ip>:<route>` | Sorted Set | horodatages des requêtes (fenêtre glissante) | 60 s, renouvelé à chaque requête |
 | `rules:routes` | Hash | limite par route | aucun |
-| `stats:global` | Hash | `total`, `allowed`, `blocked`, `since` (début de session) | aucun |
+| `stats:real`, `stats:test` | Hash | `total`, `allowed`, `blocked`, `since`, par source de trafic | aucun |
 | `stats:sec:<seconde>` | Hash | `allowed`, `blocked` pendant une seconde (graphique) | 960 s |
-| `log:requests` | List | 50 dernières requêtes (JSON + commandes Redis exécutées) | aucun, plafonnée par `LTRIM` |
+| `log:real`, `log:test` | List | 50 dernières requêtes de chaque source (JSON + commandes Redis) | aucun, plafonnée par `LTRIM` |
 | `alerts` | canal Pub/Sub | alerte à chaque 429 (message non stocké) | — |
 | `tests:runs` | Stream | historique des scénarios de test | aucun, plafonné par `MAXLEN ~ 200` |
 
@@ -206,10 +206,10 @@ ancien.
 **Pub/Sub pour les alertes.** À chaque 429, `PUBLISH alerts` pousse un message ; le serveur, abonné par
 `SUBSCRIBE` sur une seconde connexion (une connexion abonnée ne peut plus rien faire d'autre), le relaie
 au navigateur en Server-Sent Events. Redis ne stocke pas ces messages (*fire and forget*) :
-l'historique durable est dans `log:requests`.
+l'historique durable est dans `log:real` / `log:test`.
 
 **Une clé par seconde pour le graphique.** `HINCRBY stats:sec:<seconde>` + `EXPIRE 960`, dans le même
-`MULTI` que `stats:global` : une petite série temporelle que Redis efface seule après 16 min, ce qui
+`MULTI` que `stats:<source>` (un champ par source : `real:allowed`, `test:blocked`…) : une petite série temporelle que Redis efface seule après 16 min, ce qui
 permet d'afficher 1, 5 ou 15 min.
 
 **Stream pour l'historique des tests.** À la fin de chaque scénario, `XADD tests:runs MAXLEN ~ 200 *`
@@ -218,7 +218,15 @@ entrée (`<millisecondes>-<n°>`) est attribué par Redis : c'est la date exacte
 sont triées par construction. `XREVRANGE` relit les plus récentes. Contrairement à la List du journal,
 les entrées ont des champs nommés et peuvent être lues par période ; `MAXLEN ~` borne la taille.
 
-**Statistiques de session.** Le champ `since` de `stats:global` est écrit par `HSETNX` (seulement s'il
+**Trafic réel et trafic de test séparés.** Les scripts de test envoient le header
+`X-Traffic-Source: test` ; toute autre requête est du trafic réel. Chaque requête est comptée dans
+`stats:real` ou `stats:test` et journalisée dans `log:real` ou `log:test`. Le total « Tout » n'est pas
+stocké : il est calculé à la lecture (une seule source de vérité, pas de double écriture). Le
+dashboard affiche le trafic réel par défaut, et l'on peut effacer les statistiques de test sans
+toucher aux vraies tentatives. Le header ne modifie que le classement, jamais la limitation
+(un client qui se déclarerait « test » reste limité pareil).
+
+**Statistiques de session.** Le champ `since` de `stats:<source>` est écrit par `HSETNX` (seulement s'il
 n'existe pas) dans le même `MULTI` que les compteurs : il marque la première requête de la session. Le
 bouton « Réinitialiser les statistiques » supprime les statistiques, le graphique et le journal, puis
 réécrit `since` : les chiffres affichés correspondent ainsi exactement aux tentatives de la session.
@@ -254,7 +262,7 @@ if (ttl === -1) {                               // filet de sécurité : clé sa
   await redis.expire(key, WINDOW_SECONDS);
   ttl = WINDOW_SECONDS;
 }
-await recordRequest(count <= limit);            // MULTI + HINCRBY stats:global
+await recordRequest(count <= limit, source);    // MULTI + HINCRBY stats:real ou stats:test
 ...
 if (count > limit) return sendTooManyRequests(res, { limit, retryAfter: ttl, route });
 next();
@@ -278,9 +286,10 @@ if (count > limit) await redis.zrem(key, member); // seules les requêtes accept
 `total = allowed + blocked` :
 
 ```js
+const key = `stats:${source}`;                   // stats:real ou stats:test
 await redis.multi()
-  .hincrby('stats:global', 'total', 1)
-  .hincrby('stats:global', allowed ? 'allowed' : 'blocked', 1)
+  .hincrby(key, 'total', 1)
+  .hincrby(key, allowed ? 'allowed' : 'blocked', 1)
   .exec();
 ```
 
@@ -365,7 +374,8 @@ externe : Chart.js (CDN). Elle est pensée pour **expliquer le mécanisme pendan
 - **en-tête** : statut Redis (`PING` + temps de réponse), choix fenêtre fixe / glissante ;
 - **parcours d'une requête** (Bouton → Script Python → Middleware → Redis → 200 / 429), animé pendant
   un test ;
-- **cartes** Total / Acceptées / Bloquées / Taux de blocage (`stats:global`) ;
+- **filtre Trafic** Réel / Tests / Tout (« Tout » par défaut, « Tests » automatiquement pendant un scénario ; messages explicites quand il n'y a aucune donnée) ;
+- **cartes** Total / Acceptées / Bloquées / Taux de blocage (`stats:real` / `stats:test`) ;
 - **6 scénarios de test** lançables par bouton (`POST /admin/run/:scenario`) : le serveur exécute le
   script Python (`child_process.execFile`, liste blanche, un scénario à la fois, délai maximal) et
   renvoie un JSON ; le résultat s'affiche en **grille** (un carré par requête, vert = 200, rouge
@@ -375,7 +385,7 @@ externe : Chart.js (CDN). Elle est pensée pour **expliquer le mécanisme pendan
   réponses, lues dans le journal ;
 - **clients suivis** avec barre de quota, compte à rebours du TTL et badge d'état ;
 - **graphique temps réel** (Chart.js) des requêtes acceptées / bloquées par seconde sur 60 s ;
-- **journal** des 50 dernières requêtes (List `log:requests`) ;
+- **journal** des 50 dernières requêtes avec leur source (Lists `log:real`, `log:test`) ;
 - **alertes** en toast, poussées par Redis Pub/Sub puis Server-Sent Events ;
 - **comparaison fenêtre fixe / glissante** à partir du scénario Frontière ;
 - **règles par route** modifiables et bouton Reset ; **bannière rouge Fail-Open** si Redis est hors

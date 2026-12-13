@@ -5,7 +5,7 @@
 //
 // Remet la base Redis Shield (base 1) dans l'état d'une installation neuve :
 //   - règles par défaut dans rules:routes (les routes ajoutées à la main sont retirées) ;
-//   - statistiques (stats:global), graphique (stats:sec:*), journal (log:requests) vidés ;
+//   - statistiques (stats:real, stats:test), graphique (stats:sec:*), journaux (log:real, log:test) vidés ;
 //   - historique des tests (Stream tests:runs) vidé ;
 //   - tous les compteurs des clients supprimés (ratelimit:* et slidingwindow:*).
 //
@@ -23,10 +23,9 @@ const EXPECTED_DB = 1;
 
 const { redis, db } = require('../src/redisClient');
 const { RULES_KEY, DEFAULT_RULES } = require('../src/services/rulesService');
-const { STATS_KEY, TIMELINE_PREFIX, scanKeys } = require('../src/services/metricsService');
-// Nom écrit en clair : importer journalService chargerait alertsService, qui ouvre une connexion
-// SUBSCRIBE (le script ne se terminerait plus). Même valeur que LOG_KEY dans journalService.js.
-const LOG_KEY = 'log:requests';
+// metricsService ne charge pas alertsService (qui ouvrirait une connexion SUBSCRIBE et
+// empêcherait le script de se terminer) : on y prend aussi les noms des clés du journal.
+const { SOURCES, LEGACY_KEYS, statsKey, logKey, TIMELINE_PREFIX, scanKeys } = require('../src/services/metricsService');
 const { HISTORY_KEY } = require('../src/services/scenarioService');
 
 // ---- Sécurité n°1 : la bonne base, sinon on s'arrête AVANT toute commande ----
@@ -72,12 +71,16 @@ async function main() {
 
   // ---- 3. Clés uniques : statistiques, journal, historique ----
   // XLEN / LLEN avant suppression : pour afficher ce qui est effacé (nombre d'entrées)
-  const [logLen, runsLen] = await Promise.all([redis.llen(LOG_KEY), redis.xlen(HISTORY_KEY)]);
-  for (const [quoi, key, detail] of [
-    ['Statistiques de session', STATS_KEY, ''],
-    ['Journal des requêtes (List)', LOG_KEY, ` (${logLen} entrées)`],
-    ['Historique des tests (Stream)', HISTORY_KEY, ` (${runsLen} entrées)`],
-  ]) {
+  const keys = [];
+  for (const source of SOURCES) {
+    const label = source === 'real' ? 'réel' : 'test';
+    keys.push([`Statistiques (${label})`, statsKey(source), '']);
+    keys.push([`Journal ${label} (List)`, logKey(source), ` (${await redis.llen(logKey(source))} entrées)`]);
+  }
+  keys.push(['Historique des tests (Stream)', HISTORY_KEY, ` (${await redis.xlen(HISTORY_KEY)} entrées)`]);
+  // Anciennes clés d'avant la séparation réel / test (stats:global, log:requests)
+  for (const k of LEGACY_KEYS) keys.push(['Ancienne clé', k, '']);
+  for (const [quoi, key, detail] of keys) {
     const n = await redis.del(key); // 1 si la clé existait, 0 sinon
     summary.push({ quoi: quoi + (n ? detail : ''), 'clé / motif': key, supprimées: n });
   }

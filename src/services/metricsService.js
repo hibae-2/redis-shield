@@ -2,16 +2,24 @@
 // metricsService.js — Statistiques et gestion des compteurs clients
 // ============================================================
 // Clés Redis utilisées :
-//   stats:global                 (Hash)   total / allowed / blocked
+//   stats:real / stats:test        (Hash)   total / allowed / blocked / since, séparés par SOURCE :
+//                                           "test" = requête avec le header X-Traffic-Source: test
+//                                           (scripts tests/*.py), "real" = toutes les autres.
+//                                           Le total "Tout" n'est pas stocké : real + test, calculé ici.
 //   ratelimit:ip:<ip>:<route>      (String)     compteurs de la fenêtre fixe (lecture/suppression)
 //   slidingwindow:ip:<ip>:<route>  (Sorted Set) requêtes de la fenêtre glissante (lecture/suppression)
-//   stats:global                 champ "since" : début de la session de statistiques (ISO 8601, UTC)
-//   stats:sec:<seconde>          (Hash)   allowed / blocked pendant UNE seconde (graphique, TTL 16 min)
+//   stats:sec:<seconde>            (Hash)   champs real:allowed, real:blocked, test:allowed, test:blocked
+//                                           pendant UNE seconde (graphique, TTL 16 min)
 
 const { redis } = require('../redisClient');
 const { getAllRules, DEFAULT_LIMIT } = require('./rulesService');
 
-const STATS_KEY = 'stats:global';
+// Sources de trafic et clé de statistiques de chacune
+const SOURCES = ['real', 'test'];
+const statsKey = (source) => `stats:${source}`; // stats:real, stats:test
+const logKey = (source) => `log:${source}`; // log:real, log:test (journal, voir journalService.js)
+// Ancienne clé (avant la séparation réel / test) : supprimée par les resets
+const LEGACY_KEYS = ['stats:global', 'log:requests'];
 // Préfixes des clés des deux algorithmes
 const COUNTER_PREFIX = 'ratelimit:ip:'; // fenêtre fixe  (String)
 const SLIDING_PREFIX = 'slidingwindow:ip:'; // fenêtre glissante (Sorted Set)
@@ -31,36 +39,49 @@ const TIMELINE_RANGES = [60, 300, 900];
 /** Heure actuelle au format ISO 8601 en UTC, ex. "2026-12-13T19:37:23.512Z" (le "Z" = fuseau UTC). */
 const nowIso = () => new Date().toISOString();
 
+/** Source d'une requête : "test" seulement si le header X-Traffic-Source vaut "test". */
+function sourceOf(req) {
+  return req.get('X-Traffic-Source') === 'test' ? 'test' : 'real';
+}
+
 /**
- * Enregistre une requête dans les statistiques globales ET dans la seconde en cours.
+ * Enregistre une requête dans les statistiques de SA source ET dans la seconde en cours.
  * MULTI ... EXEC : les commandes sont envoyées ensemble et exécutées
  * d'un bloc (transaction) => "total" et "allowed/blocked" restent cohérents.
  * Renvoie la liste des commandes et de leurs réponses (pour l'inspecteur Redis).
  */
-async function recordRequest(allowed) {
+async function recordRequest(allowed, source = 'real') {
   const field = allowed ? 'allowed' : 'blocked';
+  const key = statsKey(source); // stats:real ou stats:test
   const secKey = `${TIMELINE_PREFIX}${Math.floor(Date.now() / 1000)}`;
+  const secField = `${source}:${field}`; // ex. "real:allowed"
   const results = await redis
     .multi()
     // HINCRBY : ajoute 1 à un champ du Hash (créé à 0 s'il n'existe pas). Atomique.
-    .hincrby(STATS_KEY, 'total', 1)
-    .hincrby(STATS_KEY, field, 1)
-    // Compteur de la seconde courante (graphique "requêtes par seconde")
-    .hincrby(secKey, field, 1)
+    .hincrby(key, 'total', 1)
+    .hincrby(key, field, 1)
+    // Compteur de la seconde courante (graphique), un champ par source
+    .hincrby(secKey, secField, 1)
     // EXPIRE : la clé de cette seconde disparaît seule après 16 min (pas de nettoyage à coder)
     .expire(secKey, TIMELINE_TTL)
     // HSETNX : écrit "since" SEULEMENT s'il n'existe pas encore = début de la session
     // (1re requête après une réinitialisation, ou après une installation neuve)
-    .hsetnx(STATS_KEY, 'since', nowIso())
+    .hsetnx(key, 'since', nowIso())
     .exec();
   // exec() renvoie [[erreur, résultat], ...] dans l'ordre des commandes
   return [
-    { cmd: `HINCRBY ${STATS_KEY} total 1`, result: results[0][1] },
-    { cmd: `HINCRBY ${STATS_KEY} ${field} 1`, result: results[1][1] },
-    { cmd: `HINCRBY ${secKey} ${field} 1`, result: results[2][1] },
+    { cmd: `HINCRBY ${key} total 1`, result: results[0][1] },
+    { cmd: `HINCRBY ${key} ${field} 1`, result: results[1][1] },
+    { cmd: `HINCRBY ${secKey} ${secField} 1`, result: results[2][1] },
     { cmd: `EXPIRE ${secKey} ${TIMELINE_TTL}`, result: results[3][1] },
-    { cmd: `HSETNX ${STATS_KEY} since <maintenant>`, result: results[4][1] },
+    { cmd: `HSETNX ${key} since <maintenant>`, result: results[4][1] },
   ];
+}
+
+/** Vérifie le paramètre ?source= : "real", "test" ou "all". Renvoie null si invalide. */
+function parseSource(value, fallback = 'real') {
+  if (value === undefined) return fallback;
+  return ['real', 'test', 'all'].includes(value) ? value : null;
 }
 
 /**
@@ -69,15 +90,19 @@ async function recordRequest(allowed) {
  * PIPELINE de HMGET : une commande par seconde, toutes envoyées en un seul aller-retour réseau.
  * HMGET <clé> allowed blocked → ["12", "3"] (ou [null, null] si la seconde n'a pas eu de requête).
  */
-async function getTimeline(range = 60) {
+async function getTimeline(range = 60, source = 'real') {
   const bucketSeconds = range / 60;
   const now = Math.floor(Date.now() / 1000);
   const first = now - range + 1;
+  // On lit les 4 champs ; la source choisie décide lesquels on additionne
+  const fields = ['real:allowed', 'real:blocked', 'test:allowed', 'test:blocked'];
   const pipeline = redis.pipeline();
   for (let t = first; t <= now; t++) {
-    pipeline.hmget(`${TIMELINE_PREFIX}${t}`, 'allowed', 'blocked');
+    pipeline.hmget(`${TIMELINE_PREFIX}${t}`, ...fields);
   }
   const results = await pipeline.exec();
+  const useReal = source !== 'test';
+  const useTest = source !== 'real';
 
   // Regroupement des secondes en 60 barres
   const points = [];
@@ -86,35 +111,51 @@ async function getTimeline(range = 60) {
     let allowed = 0;
     let blocked = 0;
     for (let i = b * bucketSeconds; i < (b + 1) * bucketSeconds; i++) {
-      const [a, k] = results[i][1] || [null, null];
-      allowed += Number(a) || 0;
-      blocked += Number(k) || 0;
+      const [ra, rb, ta, tb] = (results[i][1] || []).map((v) => Number(v) || 0);
+      if (useReal) { allowed += ra || 0; blocked += rb || 0; }
+      if (useTest) { allowed += ta || 0; blocked += tb || 0; }
     }
     // Début de la barre en ISO UTC : le navigateur l'affiche à son heure locale
     points.push({ at: new Date(start * 1000).toISOString(), allowed, blocked });
   }
-  return { range, bucketSeconds, points };
+  return { range, source, bucketSeconds, points };
 }
 
-/**
- * Lit les statistiques globales.
- * HGETALL stats:global → { total: "120", allowed: "90", blocked: "30" }
- */
-async function getStats() {
-  // HGETALL stats:global → { total, allowed, blocked, since }
-  const raw = await redis.hgetall(STATS_KEY);
-  const total = Number(raw.total) || 0;
-  const allowed = Number(raw.allowed) || 0;
-  const blocked = Number(raw.blocked) || 0;
+/** Met en forme { total, allowed, blocked, blockedRate, since } (nombres, taux arrondi à 0,1 %). */
+function summarize(total, allowed, blocked, since) {
   return {
     total,
     allowed,
     blocked,
-    // Pourcentage de requêtes bloquées (arrondi à 0,1 près)
     blockedRate: total > 0 ? Math.round((blocked / total) * 1000) / 10 : 0,
-    // Début de la session (ISO UTC), null si aucune statistique
-    since: raw.since || null,
+    since, // début de la session (ISO UTC), null si aucune statistique
   };
+}
+
+/**
+ * Lit les statistiques des deux sources et calcule « Tout ».
+ * Pipeline : HGETALL stats:real + HGETALL stats:test en un aller-retour.
+ * → { real: {...}, test: {...}, all: {...} }
+ */
+async function getStats() {
+  const pipeline = redis.pipeline();
+  for (const source of SOURCES) pipeline.hgetall(statsKey(source));
+  const results = await pipeline.exec();
+  const out = {};
+  SOURCES.forEach((source, i) => {
+    const raw = results[i][1] || {};
+    out[source] = summarize(Number(raw.total) || 0, Number(raw.allowed) || 0, Number(raw.blocked) || 0, raw.since || null);
+  });
+  // « Tout » = somme ; "since" = la plus ancienne des deux dates (les chaînes ISO UTC se comparent
+  // comme des dates, car elles ont toutes le même format)
+  const sinces = SOURCES.map((s) => out[s].since).filter(Boolean).sort();
+  out.all = summarize(
+    out.real.total + out.test.total,
+    out.real.allowed + out.test.allowed,
+    out.real.blocked + out.test.blocked,
+    sinces[0] || null,
+  );
+  return out;
 }
 
 /**
@@ -231,35 +272,56 @@ async function deleteByPattern(pattern) {
 }
 
 /**
+ * Nouvelle session de statistiques pour UNE source ("real" ou "test") :
+ *  - DEL stats:<source> log:<source>
+ *  - graphique : SCAN stats:sec:* puis HDEL des 2 champs de cette source (l'autre source est gardée)
+ *  - HSET stats:<source> since <maintenant>
+ */
+async function resetSource(source) {
+  await redis.del(statsKey(source), logKey(source));
+  const secKeys = await scanKeys(`${TIMELINE_PREFIX}*`);
+  const pipeline = redis.pipeline();
+  // HDEL : supprime des champs d'un Hash (la clé disparaît seule si elle n'a plus de champ)
+  for (const k of secKeys) pipeline.hdel(k, `${source}:allowed`, `${source}:blocked`);
+  await pipeline.exec();
+  const since = nowIso();
+  await redis.hset(statsKey(source), 'since', since);
+  return since;
+}
+
+/**
  * Remise à zéro.
  *  scope = "counters" : compteurs clients uniquement (débloque les clients)
- *  scope = "stats"    : nouvelle session de statistiques : stats:global, graphique (stats:sec:*)
- *                       et journal (log:requests), puis "since" = maintenant
- *  scope = "all"      : les deux
+ *  scope = "real"     : statistiques, graphique et journal du trafic RÉEL uniquement
+ *  scope = "test"     : statistiques, graphique et journal du trafic de TEST uniquement
+ *  scope = "stats"    : les deux sources
+ *  scope = "all"      : compteurs + les deux sources
  * Ni les règles (rules:routes) ni l'historique des tests (tests:runs) ne sont supprimés.
- * Les règles (rules:routes) ne sont JAMAIS supprimées par un reset.
  */
 async function reset(scope) {
-  const result = { countersDeleted: 0, statsReset: false, since: null };
+  const result = { countersDeleted: 0, statsReset: [], since: null };
   if (scope === 'counters' || scope === 'all') {
     // Compteurs des deux algorithmes (String de la fenêtre fixe + Sorted Sets de la glissante)
     result.countersDeleted =
       (await deleteByPattern(COUNTER_PATTERN)) + (await deleteByPattern(SLIDING_PATTERN));
   }
-  if (scope === 'stats' || scope === 'all') {
-    // DEL accepte plusieurs clés : statistiques globales + journal en une commande
-    await redis.del(STATS_KEY, 'log:requests');
-    await deleteByPattern(`${TIMELINE_PREFIX}*`); // les ~900 clés du graphique (SCAN + DEL)
-    // HSET since : la nouvelle session commence maintenant
-    result.since = nowIso();
-    await redis.hset(STATS_KEY, 'since', result.since);
-    result.statsReset = true;
+  const sources = scope === 'stats' || scope === 'all' ? SOURCES : SOURCES.filter((s) => s === scope);
+  for (const source of sources) {
+    result.since = await resetSource(source);
+    result.statsReset.push(source);
   }
+  // Anciennes clés d'avant la séparation réel / test : plus utilisées
+  if (sources.length === 2) await redis.del(...LEGACY_KEYS);
   return result;
 }
 
 module.exports = {
-  STATS_KEY,
+  SOURCES,
+  LEGACY_KEYS,
+  statsKey,
+  logKey,
+  sourceOf,
+  parseSource,
   TIMELINE_PREFIX,
   TIMELINE_RANGES,
   nowIso,

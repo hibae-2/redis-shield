@@ -60,6 +60,20 @@ proxy de confiance), et non celle écrite par le client au début de la liste.
 
 ---
 
+## 2. Séparation trafic réel / trafic de test (header `X-Traffic-Source`)
+
+- Le classement « test » repose sur un header **écrit par le client** : n'importe qui peut envoyer
+  `X-Traffic-Source: test`. Ses requêtes sortent alors des statistiques réelles (`stats:real`).
+- **Ce n'est pas une faille de sécurité** : le header ne change **que** le classement dans les
+  statistiques. Le compteur de rate limiting est le même (même IP, même route, même limite) : le
+  client est bloqué exactement pareil.
+- Conséquence possible : un attaquant pourrait masquer ses tentatives dans le dashboard « Réel ».
+  Le filtre **Tout** les montre toujours.
+- En production, on réserverait la marque « test » à des clients authentifiés (clé API de test, ou
+  IP de la machine d'intégration continue) au lieu d'un header libre.
+
+---
+
 ## Sections à compléter aux étapes suivantes
 
 - Clé admin transmise dans l'URL pour le flux d'alertes (`/admin/events?key=…`) — point 1

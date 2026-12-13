@@ -103,7 +103,8 @@ function removeLater(node, ms) {
 // 1. En-tête : statut Redis (PING) et algorithme
 // ------------------------------------------------------------
 let redisUp = true;
-let yourIp = '?';        // IP du navigateur telle que le serveur la voit
+let yourIp = '?';
+let realUrl = 'http://<IP de la VM>:3000/api/products';        // IP du navigateur telle que le serveur la voit
 let trustProxy = false;  // X-Forwarded-For pris en compte ? (mode test)
 
 function renderHealth(health) {
@@ -135,6 +136,9 @@ function renderHealth(health) {
   setAlgorithmButtons(health.data.algorithm);
   const changed = yourIp !== health.data.yourIp || trustProxy !== health.data.trustProxy;
   yourIp = health.data.yourIp;
+  // URL à proposer pour du trafic réel : http://<IP de la VM>:<port>/api/products
+  const ip = (health.data.serverIps || [])[0];
+  realUrl = `http://${ip || '<IP de la VM>'}:${health.data.port || 3000}/api/products`;
   trustProxy = health.data.trustProxy;
   if (changed) renderScenarios(); // met à jour « votre IP » et l'avertissement IP simulées
   return true;
@@ -187,23 +191,72 @@ function setFlowRunning(running, caption) {
 }
 
 // ------------------------------------------------------------
-// 3. Cartes (stats:global)
+// Filtre « Trafic » : réel (par défaut) / tests / tout
 // ------------------------------------------------------------
-function renderStats(stats) {
+// Le serveur classe chaque requête : "test" si elle porte le header X-Traffic-Source: test
+// (scripts tests/*.py), "real" sinon. Le filtre s'applique aux cartes, au graphique,
+// au journal et à l'inspecteur.
+const SOURCE_LABELS = { real: 'réel', test: 'tests', all: 'réel + tests' };
+// Par défaut « Tout » : un scénario lancé est visible tout de suite
+let trafficSource = 'all';
+
+/** Met à jour le bouton actif et les textes qui dépendent du filtre. */
+function applySourceLabels(source) {
+  document.querySelectorAll('button[data-source]').forEach((b) => b.classList.toggle('active', b.dataset.source === source));
+  $('stat-key').textContent = source === 'all' ? 'stats:real + stats:test' : `HGETALL stats:${source}`;
+  $('btn-reset-stats-label').textContent = `Réinitialiser les statistiques (${SOURCE_LABELS[source]})`;
+  $('journal-caption').textContent = source === 'all'
+    ? 'LRANGE log:real + log:test, fusionnés par date — cliquer une ligne pour l\'inspecter'
+    : `LPUSH log:${source} + LTRIM 0 49 — cliquer une ligne pour l'inspecter`;
+}
+
+function setTrafficSource(source) {
+  trafficSource = source;
+  applySourceLabels(source);
+  seenIds = null; // changement de filtre : pas d'animation « nouvelles lignes »
+  selectedId = null;
+  refresh();
+}
+
+/** Badge « réel » / « test » d'une entrée du journal */
+function sourceBadge(source) {
+  return el('span', { className: `src ${source === 'test' ? 'test' : 'real'}` }, source === 'test' ? 'test' : 'réel');
+}
+
+// ------------------------------------------------------------
+// 3. Cartes (stats:real / stats:test, ou leur somme)
+// ------------------------------------------------------------
+/** stats = { real: {...}, test: {...}, all: {...} } : on affiche la source choisie */
+function renderStats(allStats) {
+  const stats = allStats[trafficSource];
+  // Filtre « Réel » sans aucune requête réelle : un message clair au lieu de cartes à zéro
+  const realEmpty = trafficSource === 'real' && stats.total === 0;
+  $('real-empty').hidden = !realEmpty;
+  $('cards').hidden = realEmpty;
+  if (realEmpty) {
+    $('real-empty-title').textContent = stats.since
+      ? `Aucune requête réelle depuis ${fmtTime(stats.since)}.`
+      : 'Aucune requête réelle pour l\'instant.';
+    $('real-empty-link').textContent = realUrl;
+    if (!realUrl.includes('<')) $('real-empty-link').href = realUrl;
+  }
   $('stat-total').textContent = fmtNumber(stats.total);
   $('stat-allowed').textContent = fmtNumber(stats.allowed);
   $('stat-blocked').textContent = fmtNumber(stats.blocked);
   $('stat-rate').textContent = `${String(stats.blockedRate).replace('.', ',')} %`;
-  // "since" (ISO UTC, champ de stats:global) = début de la session de statistiques
+  // "since" (ISO UTC, champ de stats:<source>) = début de la session de statistiques
+  const label = `Trafic ${SOURCE_LABELS[trafficSource]}`;
   $('stats-since').textContent = stats.since
-    ? `Statistiques de session depuis ${fmtTime(stats.since)} (le ${new Date(stats.since).toLocaleDateString()})`
-    : 'Statistiques de session : aucune requête depuis la dernière réinitialisation';
+    ? `${label} — statistiques depuis ${fmtTime(stats.since)} (le ${new Date(stats.since).toLocaleDateString()})`
+    : `${label} — aucune requête depuis la dernière réinitialisation`;
 }
 
-/** POST /admin/reset?scope=stats → nouvelle session : stats:global, stats:sec:*, log:requests */
+/** POST /admin/reset?scope=real|test|stats → nouvelle session pour la source affichée */
 async function resetStats() {
-  if (!confirm('Réinitialiser les statistiques, le graphique et le journal ?\n(Les compteurs des clients, les règles et l\'historique des tests sont conservés.)')) return;
-  const res = await api('/admin/reset?scope=stats', { method: 'POST' });
+  const what = SOURCE_LABELS[trafficSource];
+  if (!confirm(`Réinitialiser les statistiques, le graphique et le journal du trafic ${what} ?\n(Les compteurs des clients, les règles et l'historique des tests sont conservés.)`)) return;
+  const scope = trafficSource === 'all' ? 'stats' : trafficSource;
+  const res = await api(`/admin/reset?scope=${scope}`, { method: 'POST' });
   if (res.ok) {
     toast('Statistiques réinitialisées', `Nouvelle session depuis ${fmtTime(res.data.since)}`);
     seenIds = null;
@@ -353,6 +406,11 @@ async function runScenario(id) {
   runStartedAt = Date.now();
   renderScenarios();
   flash(['button'], 1500);
+  // Les scripts envoient X-Traffic-Source: test : on affiche le trafic de test pendant le scénario
+  if (trafficSource !== 'test') {
+    setTrafficSource('test');
+    toast('Filtre Trafic → Tests', 'Affichage des requêtes de test');
+  }
   setFlowRunning(true, `${s.title} : le script Python envoie ses requêtes…`);
   $('scenario-status').textContent = `« ${s.title} » en cours — les autres boutons sont désactivés`;
   schedulePoll(0); // passe au polling rapide tout de suite
@@ -489,13 +547,14 @@ function renderJournal(entries) {
   const body = $('journal-body');
   body.replaceChildren();
   if (entries.length === 0) {
-    body.append(el('tr', {}, el('td', { colSpan: 7, className: 'empty' }, 'Journal vide (LRANGE log:requests 0 49 → liste vide)')));
+    body.append(el('tr', {}, el('td', { colSpan: 8, className: 'empty' }, `Journal ${SOURCE_LABELS[trafficSource]} vide (aucune requête depuis la dernière réinitialisation)`)));
   }
   for (const e of entries) {
     const tr = el('tr', {
       className: `${e.id === selectedId ? 'selected' : ''}${fresh.includes(e) ? ' fresh' : ''}`,
     }, [
       el('td', {}, fmtTime(e.at)),
+      el('td', {}, sourceBadge(e.source)),
       el('td', { className: 'mono' }, `${e.method} ${e.path}`),
       el('td', { className: 'mono' }, e.ip),
       el('td', {}, statusBadge(e.status)),
@@ -542,6 +601,7 @@ function renderInspector() {
   detail.append(el('div', { className: 'detail-head' }, [
     statusBadge(current.status),
     el('span', { className: 'mono' }, `${current.method} ${current.path}`),
+    sourceBadge(current.source),
     el('span', { className: 'muted small' }, `${fmtTime(current.at)} · IP ${current.ip} · ${current.algorithm === 'sliding' ? 'fenêtre glissante' : 'fenêtre fixe'} · ${current.ms} ms`),
   ]));
   for (const c of current.trace) {
@@ -553,7 +613,7 @@ function renderInspector() {
   }
   // Commandes du journal lui-même (exécutées APRÈS l'écriture de cette entrée)
   detail.append(el('div', { className: 'cmd note k-list' }, [
-    el('div', {}, [el('span', { className: 'name' }, 'LPUSH'), ' ', el('span', { className: 'args' }, 'log:requests <cette entrée> · LTRIM log:requests 0 49')]),
+    el('div', {}, [el('span', { className: 'name' }, 'LPUSH'), ' ', el('span', { className: 'args' }, `log:${current.source || 'real'} <cette entrée> · LTRIM log:${current.source || 'real'} 0 49`)]),
     el('span', { className: 'res' }, 'journal'),
   ]));
 }
@@ -675,10 +735,19 @@ function renderTimeline(data) {
   chart.data.datasets[1].data = data.points.map((p) => p.blocked);
   chart.options.scales.y.title.text = data.bucketSeconds === 1 ? 'requêtes / s' : `requêtes / ${data.bucketSeconds} s`;
   chart.update('none');
+  // Aucune requête sur la période : message au lieu d'axes vides
+  const empty = $('chart-empty');
+  empty.hidden = total > 0;
+  if (total === 0) {
+    const period = data.range === 60 ? 'la dernière minute' : `les ${data.range / 60} dernières minutes`;
+    empty.textContent = trafficSource === 'real'
+      ? `Aucune requête réelle sur ${period}. Les scénarios sont comptés dans « Tests ».`
+      : `Aucune requête ${trafficSource === 'test' ? 'de test ' : ''}sur ${period}.`;
+  }
 }
 
 async function loadTimeline() {
-  const res = await api(`/admin/timeline?range=${timelineRange}`);
+  const res = await api(`/admin/timeline?range=${timelineRange}&source=${trafficSource}`);
   if (res.ok) renderTimeline(res.data);
 }
 
@@ -733,7 +802,7 @@ function startAlerts() {
     const node = el('div', { className: 'toast' }, [
       icon('bell'),
       el('div', {}, [
-        el('strong', {}, `429 — ${a.ip} sur ${a.route} (${fmtTime(a.at)})`),
+        el('strong', {}, `429 — ${a.ip} sur ${a.route} (${fmtTime(a.at)})${a.source === 'test' ? ' · test' : ''}`),
         el('small', {}, `compteur ${a.count} / ${a.limit} · réessayer dans ${a.retryAfter} s`),
       ]),
       el('span', { className: 'times' }, '× 1'),
@@ -864,7 +933,7 @@ async function refresh() {
     api('/admin/stats'),
     api('/admin/clients'),
     api('/admin/rules'),
-    api('/admin/logs'),
+    api(`/admin/logs?source=${trafficSource}`),
     loadTimeline(),
     loadHistory(),
   ]);
@@ -915,6 +984,10 @@ function initSidebar() {
 document.querySelectorAll('button[data-algo]').forEach((b) => {
   b.addEventListener('click', () => changeAlgorithm(b.dataset.algo));
 });
+// Filtre « Trafic » (réel / tests / tout)
+document.querySelectorAll('button[data-source]').forEach((b) => {
+  b.addEventListener('click', () => setTrafficSource(b.dataset.source));
+});
 // Sélecteur 1 min / 5 min / 15 min du graphique
 document.querySelectorAll('button[data-range]').forEach((b) => {
   b.addEventListener('click', () => {
@@ -927,6 +1000,7 @@ $('btn-reset').addEventListener('click', resetCounters);
 $('btn-reset-stats').addEventListener('click', resetStats);
 $('btn-add-rule').addEventListener('click', () => saveRule($('new-route').value.trim(), $('new-limit').value));
 
+applySourceLabels(trafficSource);
 initSidebar();
 initChart();
 startAlerts();

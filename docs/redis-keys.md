@@ -9,9 +9,9 @@ Toutes les clés sont dans la **base 1** (`REDIS_DB=1`) : vérification avec `re
 | `ratelimit:ip:<ip>:<route>` | **String** (entier) | Compteur de la fenêtre fixe | **60 s**, fixé à la 1re requête | 1 par couple (IP, route) actif |
 | `slidingwindow:ip:<ip>:<route>` | **Sorted Set** | Horodatages des requêtes (fenêtre glissante, bonus) | **60 s**, renouvelé à chaque requête | 1 par couple (IP, route) actif |
 | `rules:routes` | **Hash** | Limite par route | aucun (permanent) | 1 |
-| `stats:global` | **Hash** | Statistiques de session : total / allowed / blocked + `since` (début) | aucun (permanent) | 1 |
+| `stats:real` / `stats:test` | **Hash** | Statistiques de session **par source de trafic** : total / allowed / blocked + `since` (début) | aucun (permanent) | 2 |
 | `stats:sec:<seconde>` | **Hash** | Requêtes acceptées / bloquées pendant une seconde (graphique 1 / 5 / 15 min) | **960 s** (16 min) | ≤ 960 |
-| `log:requests` | **List** | Journal des 50 dernières requêtes (JSON + commandes Redis exécutées) | aucun (taille plafonnée à 50) | 1 |
+| `log:real` / `log:test` | **List** | Journal des 50 dernières requêtes de chaque source (JSON + commandes Redis exécutées) | aucun (taille plafonnée à 50) | 2 |
 | `alerts` | **canal Pub/Sub** (pas une clé) | Alerte temps réel à chaque 429 | — (message non stocké) | 0 clé |
 | `tests:runs` | **Stream** | Historique des scénarios de test (résultat de chaque exécution) | aucun (plafonné à ~200 entrées) | 1 |
 
@@ -20,8 +20,10 @@ Exemple d'état de la base après quelques tests :
 ```
 $ redis-cli -n 1 --scan --pattern '*'
 rules:routes
-stats:global
-log:requests
+stats:real
+stats:test
+log:real
+log:test
 stats:sec:1797018532
 ratelimit:ip:127.0.0.1:/api/products
 ratelimit:ip:10.0.0.1:/api/products
@@ -158,30 +160,43 @@ $ redis-cli -n 1 HGETALL rules:routes
 
 ---
 
-## 4. `stats:global` — Hash (statistiques)
+## 4. `stats:real` et `stats:test` — Hash (statistiques par source de trafic)
 
 ```
-$ redis-cli -n 1 HGETALL stats:global
-1) "since"    2) "2026-12-13T19:41:22.154Z"
-3) "total"    4) "347"
-5) "allowed"  6) "228"
-7) "blocked"  8) "119"
+$ redis-cli -n 1 HGETALL stats:real
+1) "since"    2) "2026-12-13T20:15:02.310Z"
+3) "total"    4) "36"
+5) "allowed"  6) "30"
+7) "blocked"  8) "6"
 ```
 
-`since` = début de la **session de statistiques**, en ISO 8601 UTC (le `Z` final = fuseau UTC).
-Le dashboard l'affiche « depuis HH:MM » à l'heure locale du navigateur.
+**Deux sources de trafic** : une requête qui porte le header `X-Traffic-Source: test` est comptée dans
+`stats:test` ; **toute autre requête** est du trafic réel (`stats:real`). Tous les scripts
+`tests/*.py` envoient ce header (`TEST_HEADERS` dans `tests/common.py`). Ainsi les chiffres « Réel »
+du dashboard ne contiennent que les vraies tentatives (navigateur, curl, Postman…).
+
+**Plus de `stats:global`** : le total « Tout » n'est pas stocké, le serveur calcule
+`stats:real + stats:test` à la lecture. Garder un troisième Hash obligerait à écrire chaque requête
+deux fois, et les trois compteurs pourraient diverger (une seule source de vérité).
+
+`since` = début de la **session de statistiques** de la source, en ISO 8601 UTC (le `Z` final = UTC).
+Pour « Tout », c'est la plus ancienne des deux dates.
 
 **Fichier** : `src/services/metricsService.js`
 
 | Commande | Quand | Rôle |
 |---|---|---|
-| `MULTI` / `HINCRBY stats:global total 1` / `HINCRBY stats:global allowed\|blocked 1` / (+ `stats:sec:*`, voir § 5) / `EXEC` | à chaque requête `/api` limitée | incrémente les compteurs d'un bloc |
-| `HSETNX stats:global since <maintenant>` | dans le même `MULTI`, à chaque requête | écrit `since` **seulement s'il n'existe pas** (1re requête d'une session) ; sinon ne fait rien et renvoie 0 |
-| `HGETALL stats:global` | `GET /admin/stats` (dashboard toutes les 2 s) | lecture des compteurs et de `since` |
-| `DEL stats:global log:requests` + `SCAN`/`DEL stats:sec:*` + `HSET stats:global since <maintenant>` | `POST /admin/reset?scope=stats\|all` (bouton « Réinitialiser les statistiques ») | nouvelle session : cartes, graphique et journal repartent de zéro |
+| `MULTI` / `HINCRBY stats:<source> total 1` / `HINCRBY stats:<source> allowed\|blocked 1` / (+ `stats:sec:*`, voir § 5) / `EXEC` | à chaque requête `/api` limitée | incrémente les compteurs de **sa** source d'un bloc |
+| `HSETNX stats:<source> since <maintenant>` | dans le même `MULTI`, à chaque requête | écrit `since` **seulement s'il n'existe pas** (1re requête d'une session) ; sinon ne fait rien et renvoie 0 |
+| Pipeline `HGETALL stats:real` + `HGETALL stats:test` | `GET /admin/stats` (dashboard toutes les 2 s) | lit les deux sources en un aller-retour → `{ real, test, all }` |
+| `DEL stats:<source> log:<source>` + `HDEL` des champs `<source>:*` de `stats:sec:*` + `HSET stats:<source> since <maintenant>` | `POST /admin/reset?scope=real\|test` (bouton « Réinitialiser les statistiques », selon le filtre) ; `scope=stats\|all` = les deux | nouvelle session pour cette source, **l'autre n'est pas touchée** |
 
 **TTL** : aucun — cumul depuis le début de la session (`since`). Le reset des statistiques ne touche
 ni aux compteurs des clients, ni aux règles, ni à l'historique des tests (`tests:runs`).
+
+**Limite** : le header est écrit par le client. Un client peut donc se déclarer « test » pour sortir
+ses requêtes des statistiques réelles. Il reste **limité exactement pareil** (le header ne change que
+le classement dans les statistiques, jamais le compteur de rate limiting). Voir `docs/limites.md`.
 
 **Pourquoi ce choix**
 
@@ -197,11 +212,15 @@ ni aux compteurs des clients, ni aux règles, ni à l'historique des tests (`tes
 
 ```
 $ redis-cli -n 1 HGETALL stats:sec:1797018532
-1) "allowed"  2) "5"
-3) "blocked"  4) "2"
+1) "real:allowed"  2) "1"
+3) "test:allowed"  4) "5"
+5) "test:blocked"  6) "2"
 $ redis-cli -n 1 TTL stats:sec:1797018532
-(integer) 97
+(integer) 937
 ```
+
+Un seul Hash par seconde, **un champ par source et par résultat** (`real:allowed`, `real:blocked`,
+`test:allowed`, `test:blocked`).
 
 `<seconde>` = horodatage Unix en secondes (`Math.floor(Date.now() / 1000)`).
 
@@ -209,10 +228,10 @@ $ redis-cli -n 1 TTL stats:sec:1797018532
 
 | Commande | Quand | Rôle |
 |---|---|---|
-| `HINCRBY stats:sec:<s> allowed\|blocked 1` | à chaque requête limitée, **dans le même `MULTI`** que `stats:global` | compte la requête dans la seconde en cours |
+| `HINCRBY stats:sec:<s> <source>:allowed\|blocked 1` | à chaque requête limitée, **dans le même `MULTI`** que `stats:<source>` | compte la requête dans la seconde en cours |
 | `EXPIRE stats:sec:<s> 960` | idem | la clé disparaît seule après 16 minutes |
-| Pipeline de 60, 300 ou 900 × `HMGET stats:sec:<s> allowed blocked` | `GET /admin/timeline?range=60\|300\|900` (sélecteur 1 / 5 / 15 min) | toutes les secondes de la période en **un seul aller-retour** réseau ; le serveur les regroupe en 60 barres (1 s, 5 s ou 15 s par barre) |
-| `SCAN MATCH stats:sec:*` + `DEL` | `POST /admin/reset?scope=stats\|all` | vide le graphique |
+| Pipeline de 60, 300 ou 900 × `HMGET stats:sec:<s> real:allowed real:blocked test:allowed test:blocked` | `GET /admin/timeline?range=60\|300\|900&source=real\|test\|all` (sélecteur 1 / 5 / 15 min + filtre Trafic) | toutes les secondes de la période en **un seul aller-retour** réseau ; le serveur les regroupe en 60 barres (1 s, 5 s ou 15 s par barre) |
+| `SCAN MATCH stats:sec:*` + pipeline `HDEL stats:sec:<s> <source>:allowed <source>:blocked` | `POST /admin/reset?scope=real\|test\|stats\|all` | efface le graphique d'**une** source ; un Hash sans champ disparaît seul |
 
 **TTL** : 960 s. Le graphique affiche au plus 15 min (900 s) ; la minute de marge évite qu'une seconde
 disparaisse pendant qu'on la lit.
@@ -231,19 +250,22 @@ disparaisse pendant qu'on la lit.
 
 ---
 
-## 6. `log:requests` — List (journal des 50 dernières requêtes)
+## 6. `log:real` et `log:test` — Lists (journal des 50 dernières requêtes de chaque source)
 
 ```
-$ redis-cli -n 1 LLEN log:requests
+$ redis-cli -n 1 LLEN log:real
 (integer) 50
-$ redis-cli -n 1 LRANGE log:requests 0 0
-1) "{\"ts\":1797018532412,\"method\":\"POST\",\"path\":\"/api/login\",\"ip\":\"127.0.0.1\",
+$ redis-cli -n 1 LRANGE log:test 0 0
+1) "{\"id\":\"1797018532412-k3f9a\",\"at\":\"2026-12-13T19:48:52.412Z\",\"source\":\"test\",\"method\":\"POST\",\"path\":\"/api/login\",\"ip\":\"127.0.0.1\",
     \"route\":\"/api/login\",\"status\":429,\"algorithm\":\"fixed\",\"count\":7,\"limit\":5,
     \"resetSeconds\":60,\"ms\":6,\"trace\":[{\"cmd\":\"HGET rules:routes /api/login\",\"result\":\"5\"},
     {\"cmd\":\"INCR ratelimit:ip:127.0.0.1:/api/login\",\"result\":\"7\"}, ...]}"
 ```
 
-Chaque élément est un objet JSON : heure, méthode, URL, IP, route, **code HTTP final** (200, 401,
+Une List **par source** : effacer le trafic de test (`DEL log:test`) ne touche jamais au journal réel.
+Le filtre « Tout » lit les deux listes et les fusionne par date (dans le serveur).
+
+Chaque élément est un objet JSON : heure, source, méthode, URL, IP, route, **code HTTP final** (200, 401,
 429…), compteur, limite, durée, et `trace` = la liste des **commandes Redis réellement exécutées**
 pour cette requête avec leur réponse (affichée par l'**inspecteur Redis** du dashboard).
 
@@ -251,10 +273,11 @@ pour cette requête avec leur réponse (affichée par l'**inspecteur Redis** du 
 
 | Commande | Quand | Rôle |
 |---|---|---|
-| `LPUSH log:requests <json>` | à la fin de chaque requête `/api` (événement `finish`) | ajoute l'entrée **en tête** (index 0) |
-| `LTRIM log:requests 0 49` | juste après, dans le même `MULTI` | garde seulement les index 0 à 49 : la liste ne dépasse jamais 50 |
-| `LRANGE log:requests 0 49` | `GET /admin/logs` (dashboard) | lit les 50 entrées, la plus récente d'abord |
-| `DEL log:requests` | `POST /admin/reset?scope=all` | vide le journal |
+| `LPUSH log:<source> <json>` | à la fin de chaque requête `/api` (événement `finish`) | ajoute l'entrée **en tête** (index 0) |
+| `LTRIM log:<source> 0 49` | juste après, dans le même `MULTI` | garde seulement les index 0 à 49 : la liste ne dépasse jamais 50 |
+| `LRANGE log:<source> 0 49` | `GET /admin/logs?source=real\|test` (dashboard) | lit les 50 entrées, la plus récente d'abord |
+| `LRANGE log:real 0 49` + `LRANGE log:test 0 49` | `GET /admin/logs?source=all` | fusion par date, 50 plus récentes |
+| `DEL log:<source>` | `POST /admin/reset?scope=real\|test\|stats\|all` | vide le journal de la source |
 
 **TTL** : aucun — c'est `LTRIM` qui borne la taille, pas le temps.
 
@@ -305,7 +328,7 @@ Observer le canal à la main : `redis-cli SUBSCRIBE alerts` (dans un autre termi
   ioredis se réabonne automatiquement après une coupure.
 - **Fire and forget** : Redis ne stocke pas les messages. Sans abonné, l'alerte est perdue
   (`PUBLISH` renvoie 0) — acceptable pour une notification ; l'historique, lui, est dans
-  `log:requests`. Pour des messages persistants, il faudrait un **Stream** (`XADD` / `XREAD`).
+  `log:real` / `log:test`. Pour des messages persistants, il faudrait un **Stream** (`XADD` / `XREAD`).
 - Les canaux Pub/Sub sont **communs à toute l'instance Redis** (ils ignorent `SELECT`) : le canal
   `alerts` n'écrit rien, ni en base 0 ni en base 1. Si un autre projet de la même instance utilisait
   un canal `alerts`, il faudrait le préfixer (ex. `redis-shield:alerts`).
@@ -353,7 +376,7 @@ interne : c'est plus rapide, et le Stream peut contenir quelques entrées de plu
 
 **Pourquoi un Stream et pas une List ?**
 
-| | List (`log:requests`) | Stream (`tests:runs`) |
+| | List (`log:real`) | Stream (`tests:runs`) |
 |---|---|---|
 | Contenu d'une entrée | une chaîne (ici du JSON) | des champs nommés, lisibles dans `redis-cli` |
 | Date | à stocker soi-même | dans l'identifiant, attribuée par Redis |

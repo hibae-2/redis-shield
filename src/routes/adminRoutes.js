@@ -2,21 +2,22 @@
 // adminRoutes.js — Routes d'administration (utilisées par le dashboard)
 // ============================================================
 //  GET  /admin/health   état de Redis (PING + latence)
-//  GET  /admin/stats    statistiques globales (stats:global)
+//  GET  /admin/stats    statistiques par source : { real, test, all } (stats:real + stats:test)
 //  GET  /admin/clients  compteurs actifs par IP et route (SCAN + GET + TTL)
-//  POST /admin/reset    remise à zéro (SCAN + DEL)       ?scope=all|counters|stats
+//  POST /admin/reset    remise à zéro (SCAN + DEL)       ?scope=all|counters|stats|real|test
 //  GET  /admin/rules    règles par route (HGETALL rules:routes)
 //  PUT  /admin/rules    modifier une règle (HSET)         body: { "route": "/api/login", "limit": 5 }
 //  GET  /admin/algorithm  algorithme actif (fixed | sliding)
 //  PUT  /admin/algorithm  changer d'algorithme à chaud      body: { "algorithm": "sliding" }
 //  GET  /admin/events   flux SSE des alertes (Redis SUBSCRIBE alerts → navigateur)
-//  GET  /admin/logs     journal des 50 dernières requêtes (LRANGE log:requests 0 49)
+//  GET  /admin/logs     journal des 50 dernières requêtes (?source=real|test|all ; LRANGE log:<source> 0 49)
 //  GET  /admin/timeline requêtes acceptées / bloquées par seconde (pipeline HMGET stats:sec:*)
 //  GET  /admin/scenarios  liste des scénarios de test + dernier résultat
 //  POST /admin/run/:scenario  lance un script Python de tests/ et renvoie son résultat JSON
 //
 // Ces routes ne passent PAS par le rate limiter (elles ne sont pas sous /api).
 
+const os = require('os');
 const express = require('express');
 const { redis, isRedisReady } = require('../redisClient');
 const { getClientIp } = require('../middleware/rateLimiter');
@@ -46,6 +47,12 @@ router.get('/health', async (req, res) => {
       serverTime: new Date().toISOString(),
       // IP de celui qui appelle, telle que le limiteur la voit (même fonction que le middleware)
       yourIp: getClientIp(req),
+      // Adresses IPv4 de la VM sur le réseau (hors 127.0.0.1) et port du serveur : le dashboard
+      // s'en sert pour proposer l'URL http://<IP de la VM>:<port>/api/products (vraie IP du client)
+      serverIps: Object.values(os.networkInterfaces()).flat()
+        .filter((a) => a && a.family === 'IPv4' && !a.internal)
+        .map((a) => a.address),
+      port: req.socket.localPort,
     });
   } catch (err) {
     // 503 Service Unavailable : le serveur tourne mais une dépendance est en panne
@@ -116,8 +123,11 @@ router.get('/clients', async (req, res) => {
 // GET /admin/logs — journal (List Redis), la requête la plus récente en premier
 // ------------------------------------------------------------
 router.get('/logs', async (req, res) => {
-  const entries = await journal.getJournal();
-  res.json({ key: journal.LOG_KEY, max: journal.LOG_SIZE, count: entries.length, entries });
+  // ?source=real|test|all (par défaut : real, le trafic réel)
+  const source = metrics.parseSource(req.query.source);
+  if (!source) return res.status(400).json({ error: 'Paramètre source invalide', allowed: ['real', 'test', 'all'] });
+  const entries = await journal.getJournal(source);
+  res.json({ source, max: journal.LOG_SIZE, count: entries.length, entries });
 });
 
 // ------------------------------------------------------------
@@ -129,7 +139,9 @@ router.get('/timeline', async (req, res) => {
   if (!metrics.TIMELINE_RANGES.includes(range)) {
     return res.status(400).json({ error: 'Paramètre range invalide', allowed: metrics.TIMELINE_RANGES });
   }
-  res.json(await metrics.getTimeline(range));
+  const source = metrics.parseSource(req.query.source);
+  if (!source) return res.status(400).json({ error: 'Paramètre source invalide', allowed: ['real', 'test', 'all'] });
+  res.json(await metrics.getTimeline(range, source));
 });
 
 // ------------------------------------------------------------
@@ -164,9 +176,9 @@ router.post('/run/:scenario', async (req, res) => {
 });
 
 // ------------------------------------------------------------
-// POST /admin/reset?scope=all|counters|stats   (par défaut : all)
+// POST /admin/reset?scope=all|counters|stats|real|test   (par défaut : all)
 // ------------------------------------------------------------
-const RESET_SCOPES = ['all', 'counters', 'stats'];
+const RESET_SCOPES = ['all', 'counters', 'stats', 'real', 'test'];
 
 router.post('/reset', async (req, res) => {
   const scope = req.query.scope === undefined ? 'all' : req.query.scope;

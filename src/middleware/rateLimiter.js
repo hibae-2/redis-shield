@@ -120,8 +120,10 @@ async function fixedWindowLimiter(req, res, next) {
       ttl = WINDOW_SECONDS;
     }
 
-    // ---- 4) Statistiques : MULTI + HINCRBY stats:global total / allowed|blocked ----
-    for (const c of await recordRequest(count <= limit)) trace(res, c.cmd, c.result);
+    // ---- 4) Statistiques : MULTI + HINCRBY stats:real|stats:test total / allowed|blocked ----
+    // Source du trafic (réel / test) décidée par startTracking() d'après X-Traffic-Source
+    const source = res.locals.shield ? res.locals.shield.source : 'real';
+    for (const c of await recordRequest(count <= limit, source)) trace(res, c.cmd, c.result);
   } catch (err) {
     return failOpen(req, res, next, route, err.message);
   }
@@ -134,7 +136,7 @@ async function fixedWindowLimiter(req, res, next) {
   });
   res.set('X-RateLimit-Algorithm', 'fixed');
 
-  // Informations reprises par le journal (log:requests) à la fin de la réponse
+  // Informations reprises par le journal (log:real ou log:test) à la fin de la réponse
   Object.assign(res.locals.shield || {}, { ip, route, algorithm: 'fixed', count, limit, resetSeconds: ttl });
 
   // ---- 5) Décision : limite dépassée => 429, l'API n'est jamais appelée ----

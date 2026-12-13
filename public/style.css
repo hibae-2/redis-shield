@@ -85,7 +85,8 @@ code { background: #eef1f4; color: #d63384; padding: 1px 5px; border-radius: 4px
 .segmented { display: inline-flex; }
 .segmented button { border: 1px solid var(--primary); background: var(--surface); color: var(--primary); padding: 5px 12px; cursor: pointer; font: inherit; font-size: 13px; }
 .segmented button:first-child { border-radius: 4px 0 0 4px; }
-.segmented button:last-child { border-radius: 0 4px 4px 0; border-left: 0; }
+.segmented button:last-child { border-radius: 0 4px 4px 0; }
+.segmented button + button { border-left: 0; }
 .segmented button.active { background: var(--primary); color: #fff; }
 .segmented button:not(.active):hover { background: #e7f1ff; }
 
@@ -157,6 +158,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
 
 /* ---------- 3. Cartes de statistiques ("small box") ---------- */
 .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+.cards[hidden] { display: none; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px 16px; border-top: 3px solid var(--primary); }
 .card.accent-ok { border-top-color: var(--ok); }
 .card.accent-ko { border-top-color: var(--ko); }
@@ -178,6 +180,10 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
 .tag { font-size: 11.5px; padding: 1px 8px; border-radius: 10px; background: #e9ecef; color: var(--text-2); white-space: nowrap; }
 .tag.pass { background: var(--ok-bg); color: #0f5132; }
 .tag.fail { background: var(--ko-bg); color: #842029; }
+/* Source du trafic : réel (bleu) / test (gris, texte en italique : distinct sans la couleur) */
+.src { font-size: 11px; padding: 1px 7px; border-radius: 4px; font-weight: 600; white-space: nowrap; }
+.src.real { background: #cfe2ff; color: #084298; }
+.src.test { background: #e9ecef; color: var(--text-2); font-style: italic; }
 
 /* ---------- 5. Résultat ---------- */
 .verdict { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13px; letter-spacing: .4px; padding: 3px 12px; border-radius: 4px; }
@@ -264,6 +270,15 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
 
 /* ---------- 8. Graphique ---------- */
 .chart-box { position: relative; height: 260px; }
+.chart-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 20px; background: var(--surface); color: var(--text-2); font-style: italic; border: 1px dashed var(--border); border-radius: 4px; }
+.chart-empty[hidden] { display: none; }
+
+/* Message « aucune requête réelle » (remplace les cartes à zéro) */
+.notice { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border: 1px solid #9ec5fe; background: #f0f6ff; border-radius: 6px; color: var(--text); }
+.notice[hidden] { display: none; }
+.notice .icon { color: var(--primary); flex-shrink: 0; margin-top: 2px; }
+.notice p { margin: 4px 0 0; font-size: 13.5px; }
+.notice a { font-family: SFMono-Regular, Menlo, Consolas, monospace; word-break: break-all; }
 .chart-caption { margin: -6px 0 8px; }
 
 /* ---------- Statistiques de session ---------- */

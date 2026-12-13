@@ -87,8 +87,10 @@ async function slidingWindowLimiter(req, res, next) {
       trace(res, `ZREM ${key} ${member}`, await redis.zrem(key, member));
     }
 
-    // Statistiques globales (MULTI + HINCRBY)
-    for (const c of await recordRequest(count <= limit)) trace(res, c.cmd, c.result);
+    // Statistiques de la source (MULTI + HINCRBY stats:real ou stats:test)
+    // Source du trafic (réel / test) décidée par startTracking() d'après X-Traffic-Source
+    const source = res.locals.shield ? res.locals.shield.source : 'real';
+    for (const c of await recordRequest(count <= limit, source)) trace(res, c.cmd, c.result);
   } catch (err) {
     return failOpen(req, res, next, route, err.message);
   }

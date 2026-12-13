@@ -15,7 +15,7 @@ const { fixedWindowLimiter } = require('./middleware/rateLimiter');
 const { slidingWindowLimiter } = require('./middleware/slidingWindowLimiter');
 const { getAlgorithm, ensureDefaultRules } = require('./services/rulesService');
 const { redis } = require('./redisClient');
-// Journal des requêtes (List log:requests) et inspecteur des commandes Redis
+// Journal des requêtes (Lists log:real / log:test) et inspecteur des commandes Redis
 const { startTracking } = require('./services/journalService');
 
 // À chaque connexion ET reconnexion à Redis ("ready") : on recrée les règles

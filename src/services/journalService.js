@@ -9,12 +9,14 @@
 //
 // 2) JOURNAL : quand la réponse HTTP est envoyée (événement "finish"), on enregistre
 //    un résumé de la requête (IP, route, code HTTP, compteur, trace…) dans une
-//    LIST Redis, en gardant seulement les 50 plus récentes :
+//    LIST Redis par source de trafic, en gardant seulement les 50 plus récentes :
 //
-//      log:requests   (List)   [entrée la plus récente, …, 50e entrée]
+//      log:real   (List)   trafic réel  [entrée la plus récente, …, 50e entrée]
+//      log:test   (List)   requêtes avec le header X-Traffic-Source: test
 //
-//    - LPUSH log:requests <json> : ajoute l'entrée EN TÊTE de liste (index 0).
-//    - LTRIM log:requests 0 49   : coupe la liste pour ne garder que les index 0 à 49.
+//    - LPUSH log:real <json> : ajoute l'entrée EN TÊTE de liste (index 0).
+//    - LTRIM log:real 0 49   : coupe la liste pour ne garder que les index 0 à 49.
+//    Deux listes séparées : effacer le trafic de test ne touche jamais au journal réel.
 //    Les deux commandes sont envoyées dans un MULTI : la liste ne dépasse jamais 50.
 //    C'est le motif classique "capped list" (liste plafonnée) de Redis.
 //
@@ -22,8 +24,8 @@
 
 const { redis, isRedisReady } = require('../redisClient');
 const { publishAlert } = require('./alertsService');
+const { logKey, sourceOf } = require('./metricsService');
 
-const LOG_KEY = 'log:requests';
 const LOG_SIZE = 50;
 
 /**
@@ -52,6 +54,8 @@ function formatResult(value) {
 function startTracking(req, res) {
   res.locals.shield = {
     start: Date.now(),
+    // "test" si X-Traffic-Source: test, sinon "real" (utilisé par les stats ET le journal)
+    source: sourceOf(req),
     trace: [],
     ip: null,
     route: null,
@@ -86,6 +90,7 @@ async function writeEntry(req, res) {
     // URL tronquée : elle est écrite librement par le client
     path: req.originalUrl.slice(0, 80),
     ip: s.ip,
+    source: s.source,
     route: s.route,
     status: res.statusCode,
     algorithm: s.algorithm,
@@ -106,25 +111,24 @@ async function writeEntry(req, res) {
       limit: entry.limit,
       retryAfter: entry.resetSeconds,
       algorithm: entry.algorithm,
+      source: entry.source,
     };
     const receivers = await publishAlert(alert);
     entry.trace.push({ cmd: 'PUBLISH alerts <alerte JSON>', result: String(receivers) });
   }
 
   // MULTI : LPUSH + LTRIM exécutés d'un bloc
+  const key = logKey(entry.source); // log:real ou log:test
   await redis
     .multi()
-    .lpush(LOG_KEY, JSON.stringify(entry))
-    .ltrim(LOG_KEY, 0, LOG_SIZE - 1)
+    .lpush(key, JSON.stringify(entry))
+    .ltrim(key, 0, LOG_SIZE - 1)
     .exec();
 }
 
-/**
- * Lit le journal (50 dernières requêtes, la plus récente en premier).
- * LRANGE log:requests 0 49 : renvoie les éléments d'index 0 à 49.
- */
-async function getJournal(count = LOG_SIZE) {
-  const raw = await redis.lrange(LOG_KEY, 0, count - 1);
+/** LRANGE <clé> 0 49 : les 50 entrées d'une liste, la plus récente en premier. */
+async function readList(key, count) {
+  const raw = await redis.lrange(key, 0, count - 1);
   const entries = [];
   for (const item of raw) {
     try {
@@ -136,4 +140,15 @@ async function getJournal(count = LOG_SIZE) {
   return entries;
 }
 
-module.exports = { LOG_KEY, LOG_SIZE, trace, startTracking, getJournal };
+/**
+ * Lit le journal d'une source ("real", "test") ou des deux ("all").
+ * "all" : on lit les deux listes, on les fusionne par date (ISO UTC = triable comme du texte)
+ * et on garde les 50 plus récentes.
+ */
+async function getJournal(source = 'real', count = LOG_SIZE) {
+  if (source !== 'all') return readList(logKey(source), count);
+  const [real, test] = await Promise.all([readList(logKey('real'), count), readList(logKey('test'), count)]);
+  return [...real, ...test].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, count);
+}
+
+module.exports = { LOG_SIZE, trace, startTracking, getJournal };
