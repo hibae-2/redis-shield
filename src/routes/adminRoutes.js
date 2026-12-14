@@ -45,6 +45,10 @@ router.get('/health', async (req, res) => {
       trustProxy: req.app.get('trust proxy') !== false,
       // Heure du SERVEUR en ISO 8601 UTC : le dashboard affiche toutes les heures à partir du serveur
       serverTime: new Date().toISOString(),
+      // Décalage du fuseau du SERVEUR par rapport à UTC, en minutes (0 pour Etc/UTC, 60 pour UTC+1).
+      // getTimezoneOffset() renvoie l'inverse (UTC − heure locale), d'où le signe "-".
+      // Le dashboard l'utilise pour afficher l'heure du serveur, quel que soit le fuseau du navigateur.
+      utcOffsetMinutes: -new Date().getTimezoneOffset(),
       // IP de celui qui appelle, telle que le limiteur la voit (même fonction que le middleware)
       yourIp: getClientIp(req),
       // Adresses IPv4 de la VM sur le réseau (hors 127.0.0.1) et port du serveur : le dashboard

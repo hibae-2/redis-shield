@@ -290,7 +290,7 @@ Retry-After: 59
 
 | Méthode | Route | Description |
 |---|---|---|
-| GET | `/admin/health` | État de Redis (`PING` + latence), `trustProxy`, `serverTime` (heure du serveur), `yourIp` (votre IP vue par le limiteur), `serverIps` + `port` (adresse de la VM sur le réseau) ; **503** si indisponible |
+| GET | `/admin/health` | État de Redis (`PING` + latence), `trustProxy`, `serverTime` (heure du serveur), `utcOffsetMinutes` (fuseau du serveur), `yourIp` (votre IP vue par le limiteur), `serverIps` + `port` (adresse de la VM sur le réseau) ; **503** si indisponible |
 | GET | `/admin/stats` | `{ real, test, all }` : pour chaque source `total`, `allowed`, `blocked`, `blockedRate`, `since` (début de la session) ; `all` = somme calculée |
 | GET | `/admin/clients` | Compteurs actifs : IP, route, algorithme, compteur, limite, restant, TTL |
 | POST | `/admin/reset?scope=counters` | Supprime les compteurs des clients (`SCAN` + `DEL`) : débloque tout le monde |
@@ -366,9 +366,12 @@ seul le graphique est indisponible.
   débloque les clients. Les règles et l'historique des tests sont toujours conservés.
 - Après des tests, pour ne garder que le trafic réel :
   `curl -s -X POST "localhost:3000/admin/reset?scope=test"`.
-- **Heures** : le serveur envoie toutes les dates en ISO 8601 UTC (`2026-12-13T19:41:22.154Z`) ; le
-  navigateur les affiche à son heure locale, avec une seule fonction (journal, inspecteur, badges,
-  historique, pied de page = heure du serveur).
+- **Heures = heure du SERVEUR** : le serveur envoie toutes les dates en ISO 8601 UTC
+  (`2026-12-14T15:04:23.512Z`) et son décalage horaire dans `/admin/health`
+  (`utcOffsetMinutes = -new Date().getTimezoneOffset()`, 0 pour une VM en `Etc/UTC`). Une seule
+  fonction du dashboard, `formatHeure()`, ajoute ce décalage et formate avec `timeZone: 'UTC'` :
+  le fuseau du navigateur n'est jamais utilisé (un navigateur peut appliquer un mauvais fuseau,
+  ex. Edge en « GMT+0100 » alors que Windows est à UTC+0).
 - **Quelle IP ?** Le serveur voit l'adresse de **la machine qui ouvre la connexion TCP** vers lui :
 
   | Comment j'ouvre le dashboard | Qui se connecte au serveur | IP vue |

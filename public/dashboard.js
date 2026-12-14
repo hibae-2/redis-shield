@@ -58,12 +58,24 @@ function statusBadge(status) {
   return el('span', { className: `badge ${cls}` }, [icon(ic), status]);
 }
 
-// HEURES : le serveur envoie toujours des dates ISO 8601 en UTC ("2026-12-13T19:37:23.512Z").
-// Le navigateur les convertit à SON fuseau et SON format local (toLocale…String sans locale imposée).
-// UNE seule fonction pour tout le dashboard (journal, inspecteur, badges, pied de page, historique) :
-// les heures affichées sont donc forcément cohérentes entre elles.
-const fmtTime = (iso) => new Date(iso).toLocaleTimeString();
-const fmtDateTime = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' });
+// HEURES : toutes les dates arrivent du serveur en ISO 8601 UTC ("2026-12-14T15:04:23.512Z").
+// On affiche l'heure DU SERVEUR, pas celle du navigateur : un navigateur peut appliquer un mauvais
+// fuseau (ex. Edge en "GMT+0100" alors que Windows est à UTC+0).
+// Méthode : instant UTC + décalage du serveur (utcOffsetMinutes, lu dans /admin/health), puis
+// formatage avec timeZone: 'UTC' => le fuseau du navigateur n'intervient plus du tout.
+let serverOffsetMinutes = 0; // mis à jour par renderHealth()
+
+/**
+ * UNE seule fonction pour toutes les heures du dashboard (journal, graphique, historique, badges,
+ * pied de page…). ts : date ISO ou nombre de millisecondes. avecDate : ajoute « jj/mm/aaaa ».
+ * Exemple : formatHeure('2026-12-14T15:04:23Z') → "15:04:23" (serveur en Etc/UTC).
+ */
+function formatHeure(ts, avecDate = false) {
+  const decale = new Date(new Date(ts).getTime() + serverOffsetMinutes * 60000);
+  const options = { timeZone: 'UTC', hour: '2-digit', minute: '2-digit', second: '2-digit' };
+  if (avecDate) Object.assign(options, { day: '2-digit', month: '2-digit', year: 'numeric' });
+  return decale.toLocaleString('fr-FR', options);
+}
 const fmtNumber = (n) => Number(n).toLocaleString('fr-FR');
 
 /**
@@ -109,9 +121,13 @@ let trustProxy = false;  // X-Forwarded-For pris en compte ? (mode test)
 
 function renderHealth(health) {
   const pill = $('redis-pill');
-  // Heure du SERVEUR (pas l'horloge du PC) quand elle est connue
+  // Heure du SERVEUR (pas l'horloge du PC) quand elle est connue.
+  // Le décalage est mémorisé AVANT le premier formatHeure() de cette fonction.
+  const offset = Number(health.data && health.data.utcOffsetMinutes) || 0;
+  const offsetChanged = offset !== serverOffsetMinutes;
+  serverOffsetMinutes = offset;
   if (health.data && health.data.serverTime) {
-    $('last-update').textContent = `Mis à jour ${fmtTime(health.data.serverTime)} (heure du serveur)`;
+    $('last-update').textContent = `Mis à jour ${formatHeure(health.data.serverTime)} (heure du serveur)`;
   }
 
   if (health.status === 0) {
@@ -134,7 +150,7 @@ function renderHealth(health) {
   pill.className = 'pill up';
   $('redis-status').textContent = `Redis : ${health.data.redis.reply} · ${health.data.redis.latencyMs} ms`;
   setAlgorithmButtons(health.data.algorithm);
-  const changed = yourIp !== health.data.yourIp || trustProxy !== health.data.trustProxy;
+  const changed = yourIp !== health.data.yourIp || trustProxy !== health.data.trustProxy || offsetChanged;
   yourIp = health.data.yourIp;
   // URL à proposer pour du trafic réel : http://<IP de la VM>:<port>/api/products
   const ip = (health.data.serverIps || [])[0];
@@ -235,7 +251,7 @@ function renderStats(allStats) {
   $('cards').hidden = realEmpty;
   if (realEmpty) {
     $('real-empty-title').textContent = stats.since
-      ? `Aucune requête réelle depuis ${fmtTime(stats.since)}.`
+      ? `Aucune requête réelle depuis ${formatHeure(stats.since)}.`
       : 'Aucune requête réelle pour l\'instant.';
     $('real-empty-link').textContent = realUrl;
     if (!realUrl.includes('<')) $('real-empty-link').href = realUrl;
@@ -247,7 +263,7 @@ function renderStats(allStats) {
   // "since" (ISO UTC, champ de stats:<source>) = début de la session de statistiques
   const label = `Trafic ${SOURCE_LABELS[trafficSource]}`;
   $('stats-since').textContent = stats.since
-    ? `${label} — statistiques depuis ${fmtTime(stats.since)} (le ${new Date(stats.since).toLocaleDateString()})`
+    ? `${label} — statistiques depuis le ${formatHeure(stats.since, true)}`
     : `${label} — aucune requête depuis la dernière réinitialisation`;
 }
 
@@ -258,7 +274,7 @@ async function resetStats() {
   const scope = trafficSource === 'all' ? 'stats' : trafficSource;
   const res = await api(`/admin/reset?scope=${scope}`, { method: 'POST' });
   if (res.ok) {
-    toast('Statistiques réinitialisées', `Nouvelle session depuis ${fmtTime(res.data.since)}`);
+    toast('Statistiques réinitialisées', `Nouvelle session depuis ${formatHeure(res.data.since)}`);
     seenIds = null;
     selectedId = null;
     refresh();
@@ -306,7 +322,7 @@ function renderScenarios() {
     } else if (s.last) {
       // Dernier résultat lu dans le Stream tests:runs (date = identifiant de l'entrée)
       tag = el('span', { className: `tag ${s.last.verdict === 'CONFORME' ? 'pass' : 'fail'}` },
-        `${s.last.verdict} · ${fmtTime(s.last.at)}`);
+        `${s.last.verdict} · ${formatHeure(s.last.at)}`);
     }
 
     // Tests à IP simulées : on le dit clairement, avec l'état réel du serveur
@@ -463,7 +479,7 @@ function renderResult(r) {
   const others = r.total - r.ok - r.blocked;
   $('result-meta').replaceChildren(...[
     el('span', {}, ['Test : ', el('b', {}, r.title)]),
-    r.finishedAt ? el('span', {}, ['Terminé à ', el('b', {}, fmtTime(r.finishedAt))]) : null,
+    r.finishedAt ? el('span', {}, ['Terminé à ', el('b', {}, formatHeure(r.finishedAt))]) : null,
     el('span', {}, ['Requêtes : ', el('b', {}, r.total)]),
     el('span', {}, ['200 : ', el('b', {}, r.ok)]),
     el('span', {}, ['429 : ', el('b', {}, r.blocked)]),
@@ -553,7 +569,7 @@ function renderJournal(entries) {
     const tr = el('tr', {
       className: `${e.id === selectedId ? 'selected' : ''}${fresh.includes(e) ? ' fresh' : ''}`,
     }, [
-      el('td', {}, fmtTime(e.at)),
+      el('td', {}, formatHeure(e.at)),
       el('td', {}, sourceBadge(e.source)),
       el('td', { className: 'mono' }, `${e.method} ${e.path}`),
       el('td', { className: 'mono' }, e.ip),
@@ -586,7 +602,7 @@ function renderInspector() {
     const li = el('li', { className: e === current ? 'selected' : '' }, [
       statusBadge(e.status),
       el('span', { className: 'route' }, e.route),
-      el('span', { className: 'muted' }, fmtTime(e.at)),
+      el('span', { className: 'muted' }, formatHeure(e.at)),
     ]);
     li.addEventListener('click', () => selectEntry(e.id));
     list.append(li);
@@ -602,7 +618,7 @@ function renderInspector() {
     statusBadge(current.status),
     el('span', { className: 'mono' }, `${current.method} ${current.path}`),
     sourceBadge(current.source),
-    el('span', { className: 'muted small' }, `${fmtTime(current.at)} · IP ${current.ip} · ${current.algorithm === 'sliding' ? 'fenêtre glissante' : 'fenêtre fixe'} · ${current.ms} ms`),
+    el('span', { className: 'muted small' }, `${formatHeure(current.at)} · IP ${current.ip} · ${current.algorithm === 'sliding' ? 'fenêtre glissante' : 'fenêtre fixe'} · ${current.ms} ms`),
   ]));
   for (const c of current.trace) {
     const [name, ...args] = c.cmd.split(' ');
@@ -730,7 +746,7 @@ function renderTimeline(data) {
   $('chart-caption').textContent = `1 barre = ${data.bucketSeconds} s · ${total} requête(s) sur ${data.range / 60} min `
     + '· pipeline HMGET stats:sec:<seconde>';
   // Étiquettes = heure de début de chaque barre, à l'heure locale du navigateur
-  chart.data.labels = data.points.map((p) => fmtTime(p.at));
+  chart.data.labels = data.points.map((p) => formatHeure(p.at));
   chart.data.datasets[0].data = data.points.map((p) => p.allowed);
   chart.data.datasets[1].data = data.points.map((p) => p.blocked);
   chart.options.scales.y.title.text = data.bucketSeconds === 1 ? 'requêtes / s' : `requêtes / ${data.bucketSeconds} s`;
@@ -767,7 +783,7 @@ async function loadHistory() {
   }
   for (const r of runs) {
     body.append(el('tr', { title: `Identifiant Redis : ${r.id}` }, [
-      el('td', {}, fmtDateTime(r.at)),
+      el('td', {}, formatHeure(r.at, true)),
       el('td', {}, r.title),
       el('td', {}, r.total),
       el('td', {}, r.ok),
@@ -802,7 +818,7 @@ function startAlerts() {
     const node = el('div', { className: 'toast' }, [
       icon('bell'),
       el('div', {}, [
-        el('strong', {}, `429 — ${a.ip} sur ${a.route} (${fmtTime(a.at)})${a.source === 'test' ? ' · test' : ''}`),
+        el('strong', {}, `429 — ${a.ip} sur ${a.route} (${formatHeure(a.at)})${a.source === 'test' ? ' · test' : ''}`),
         el('small', {}, `compteur ${a.count} / ${a.limit} · réessayer dans ${a.retryAfter} s`),
       ]),
       el('span', { className: 'times' }, '× 1'),
