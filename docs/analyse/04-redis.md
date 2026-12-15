@@ -24,7 +24,7 @@ Vérification faite par recherche dans le code (`grep` des appels `redis.xxx(`, 
 
 ---
 
-## 4.2 String : INCR, GET, SET, EXPIRE, TTL
+## 4.2 String : INCR, GET, EXPIRE, TTL (SET n'est pas utilisé)
 
 | Commande | Fichier : fonction : ligne | Clé | Utilité |
 |---|---|---|---|

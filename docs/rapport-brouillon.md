@@ -511,7 +511,8 @@ Les procédures et résultats détaillés du test de panne figurent dans `docs/t
 - **Scripts Lua** (`EVAL` / `FUNCTION`) : exécuter `INCR` + `EXPIRE` + `TTL`, ou `ZREMRANGEBYSCORE` +
   `ZCARD` + `ZADD` conditionnel, en **une seule opération atomique** côté Redis, ce qui supprime les
   limites 2 et 3 et réduit les allers-retours réseau. Alternative pour la fenêtre fixe :
-  `SET key 0 EX 60 NX` puis `INCR`.
+  `SET key 0 EX 60 NX` puis `INCR` (perspective : la commande `SET` n'est pas utilisée aujourd'hui,
+  `INCR` crée la clé tout seul).
 - **Haute disponibilité** : réplication maître-réplique et **Redis Sentinel** (basculement
   automatique en quelques secondes) ou Redis Cluster ; persistance **AOF** (`appendonly yes`).
 - **Mode Fail-Closed configurable** par route (503 pour `/api/login`), ou limitation de secours en
