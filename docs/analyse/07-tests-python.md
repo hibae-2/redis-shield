@@ -125,12 +125,9 @@ Un script lancé **à la main** (`python3 tests/burst.py`) n'enregistre rien dan
 
 ---
 
-## 7.9 Problème trouvé : `tests/demo_reset.py` est obsolète
+## 7.9 `tests/demo_reset.py` — corrigé pour le format `{real, test, all}`
 
-Depuis la séparation réel / test (commit `3acb1d9`), `GET /admin/stats` renvoie
-`{real, test, all}` et non plus `{total, since, …}`. Or `demo_reset.py` lit encore
-`get('/admin/stats')['total']` (l. 51) et `stats["total"]`, `stats["since"]` (l. 63) → **KeyError**,
-le test plantera. De plus `get("/admin/logs")` (l. 65) ne lit que `log:real` (source par défaut).
-**À corriger** (lire `['all']['total']`, `['all']['since']`, et `/admin/logs?source=all`) — non
-modifié ici (analyse en lecture seule). Ce test efface aussi les statistiques réelles : ne pas le
-lancer sans le vouloir.
+Depuis la séparation réel / test (commit `3acb1d9`), `GET /admin/stats` renvoie `{real, test, all}`.
+Le test lisait encore `stats['total']` (KeyError). **[CORRIGÉ]** : il lit maintenant
+`/admin/stats` → `['all']` (somme des deux sources) et `/admin/logs?source=all` (les deux journaux).
+Attention : ce test efface aussi les statistiques réelles et l'historique (comme `npm run demo:reset`).

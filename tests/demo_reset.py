@@ -48,7 +48,8 @@ put_rule("/api/test-reset", 7)
 put_rule("/api/login", 3)
 for _ in range(5):
     send("GET", "/api/products")
-info(f"Avant : règles={get('/admin/rules')['rules']}  total={get('/admin/stats')['total']}  "
+# /admin/stats renvoie { real, test, all } : « all » = trafic réel + trafic de test
+info(f"Avant : règles={get('/admin/rules')['rules']}  total={get('/admin/stats')['all']['total']}  "
      f"clients={get('/admin/clients')['count']}")
 
 # 2. Reset
@@ -57,12 +58,12 @@ print(res.stdout.strip()[-600:])
 c1 = check("npm run demo:reset se termine avec le code 0", res.returncode == 0)
 
 rules = {k: int(v) for k, v in get("/admin/rules")["rules"].items()}
-stats = get("/admin/stats")
+stats = get("/admin/stats")["all"]  # somme des deux sources (stats:real + stats:test)
 info(f"Après : règles={rules}  stats={stats}")
 c2 = check("Règles par défaut (route ajoutée retirée, /api/login revenue à 5)", rules == DEFAULT_RULES)
 c3 = check("Statistiques vides (total = 0, pas de « since »)", stats["total"] == 0 and stats["since"] is None)
-c4 = check("Journal, historique et compteurs vides",
-           get("/admin/logs")["count"] == 0 and get("/admin/history")["count"] == 0
+c4 = check("Journaux (réel + test), historique et compteurs vides",
+           get("/admin/logs?source=all")["count"] == 0 and get("/admin/history")["count"] == 0
            and get("/admin/clients")["count"] == 0)
 
 # 3. Mauvaise base => refus

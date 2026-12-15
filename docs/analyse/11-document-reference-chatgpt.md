@@ -159,8 +159,7 @@ Clé admin (`x-admin-key`) ; limitation par clé API et plans ; fenêtre par rou
 Fail-Closed pour `/api/login` ; utilisateur ACL Redis ; headers IETF `RateLimit-*` ; `npm test` +
 `docs/resultats-tests.md` ; collection Postman ; service systemd ; IP fixe ; persistance RDB/AOF
 vérifiée ; analyse mémoire ; benchmark ; comparatif Redis/Map/MongoDB/Memcached ;
-`docs/utilisation-ia.md`. Incohérence connue : `tests/demo_reset.py` lit encore `stats['total']`
-(l'API renvoie maintenant `{real, test, all}`) → à corriger.
+`docs/utilisation-ia.md`.
 
 ## 11. Questions pièges à me poser
 
