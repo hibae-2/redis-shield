@@ -264,8 +264,8 @@ limité exactement pareil ; le filtre « Tout » le montre.
 Bloquant ; on utilise `SCAN` + `DEL` par paquets de 100, et jamais `FLUSHDB` (qui viderait toute la base).
 
 **65. Si `REDIS_DB` est absent ?**
-Le code prend la base 0 (`redisClient.js:21`) — point faible ; `demo_reset.js` refuse cependant de
-tourner hors base 1.
+Le serveur prend la base 1 par défaut et affiche un avertissement (`redisClient.js:21-31`), jamais la
+base 0 ; `demo_reset.js` refuse en plus de tourner hors base 1.
 
 **66. Pourquoi le journal est-il écrit au `finish` ?**
 Pour ne pas retarder la réponse : on journalise après l'envoi.

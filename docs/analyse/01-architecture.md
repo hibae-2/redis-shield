@@ -243,7 +243,7 @@ Toutes les routes déclarées **après** la garde reçoivent 503 si Redis n'est 
 | `PORT` | 3000 | `server.js:47` | port HTTP |
 | `REDIS_HOST` / `REDIS_PORT` | 127.0.0.1 / 6379 | `redisClient.js:12-13` | adresse Redis |
 | `REDIS_PASSWORD` | vide | `redisClient.js:15` | `AUTH` envoyé par ioredis si défini |
-| `REDIS_DB` | 1 (dans .env.example) | `redisClient.js:21-25` | `SELECT 1` ; **attention : si absente, le code prend `'0'`** (`?? '0'`) |
+| `REDIS_DB` | 1 (dans .env.example) | `redisClient.js:21-34` | `SELECT 1` ; si absente ou vide → **base 1 par défaut** + avertissement (jamais la base 0) |
 | `RATE_LIMIT_DEFAULT` | 30 | `rulesService.js:18` | limite si la route n'a pas de règle |
 | `RATE_LIMIT_WINDOW` | 60 | `rateLimiter.js:25`, `slidingWindowLimiter.js:26`, `metricsService.js:28` | durée de fenêtre (unique pour toutes les routes) |
 | `RATE_LIMIT_ALGORITHM` | fixed | `rulesService.js:109-111` | algorithme au démarrage |

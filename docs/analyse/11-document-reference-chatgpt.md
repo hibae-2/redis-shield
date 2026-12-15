@@ -36,7 +36,7 @@ Ta mission :
 | Fichier | Rôle |
 |---|---|
 | `src/server.js` | crée l'app Express ; `trust proxy` ; `express.json()` ; `express.static(public)` ; `app.use('/admin', adminRoutes)` ; `app.use('/api', rateLimiter, apiRoutes)` ; 404 ; erreurs ; `listen` |
-| `src/redisClient.js` | une connexion ioredis : base `REDIS_DB` (défaut **0** si absent !), `maxRetriesPerRequest:1`, `enableOfflineQueue:false`, `commandTimeout:500`, `retryStrategy` (200 ms→2 s) ; `isRedisReady()` |
+| `src/redisClient.js` | une connexion ioredis : base `REDIS_DB` (défaut **1** + avertissement si absent), `maxRetriesPerRequest:1`, `enableOfflineQueue:false`, `commandTimeout:500`, `retryStrategy` (200 ms→2 s) ; `isRedisReady()` |
 | `src/middleware/rateLimiter.js` | fenêtre **fixe** + `getClientIp`, `getRouteKey`, `failOpen` |
 | `src/middleware/slidingWindowLimiter.js` | fenêtre **glissante** (Sorted Set) |
 | `src/utils/rateLimitResponse.js` | headers `X-RateLimit-Limit/Remaining/Reset` ; réponse 429 + `Retry-After` |
@@ -149,8 +149,7 @@ Commandes **non utilisées** : SET, KEYS, FLUSHDB, EVAL/Lua, WATCH, XREADGROUP.
 - [FAIT] `execFile` + liste blanche pour les scénarios.
 - **Faiblesses** : routes `/admin` **sans authentification** (n'importe qui peut se débloquer, changer
   les règles) ; Fail-Open aussi sur `/api/login` ; INCR+EXPIRE non atomiques (filet TTL -1) ; ZREM hors
-  MULTI ; limitation par IP seulement ; fenêtre unique pour toutes les routes ; `REDIS_DB` absent →
-  base 0 ; Chart.js CDN sans SRI ; comparaison du mot de passe non à temps constant ; HTTP sans TLS.
+  MULTI ; limitation par IP seulement ; fenêtre unique pour toutes les routes ; Chart.js CDN sans SRI ; comparaison du mot de passe non à temps constant ; HTTP sans TLS.
 - Codes : 400 entrée invalide, 401 mauvais identifiants, 404, 409 scénario en cours, 412 test ignoré,
   **429 trop de requêtes**, 500 erreur serveur, 503 Redis indisponible (admin), 504 timeout scénario.
 

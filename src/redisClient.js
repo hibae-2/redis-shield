@@ -18,7 +18,14 @@ const password = process.env.REDIS_PASSWORD || undefined;
 // (1) pour ne jamais mélanger ses clés avec celles d'autres projets (base 0).
 // Validation : un entier positif, sinon on arrête tout de suite avec un message clair
 // (mieux vaut refuser de démarrer que d'écrire dans la mauvaise base).
-const dbRaw = process.env.REDIS_DB ?? '0';
+// Base par défaut = 1 (la base du projet), JAMAIS 0 : si REDIS_DB est absent ou vide
+// (fichier .env oublié…), on ne risque pas d'écrire dans la base 0 d'un autre projet.
+const DEFAULT_DB = '1';
+const dbMissing = (process.env.REDIS_DB ?? '').trim() === '';
+const dbRaw = dbMissing ? DEFAULT_DB : process.env.REDIS_DB.trim();
+if (dbMissing) {
+  console.warn(`[Redis] REDIS_DB absent du .env : base ${DEFAULT_DB} utilisée par défaut (jamais la base 0).`);
+}
 if (!/^\d+$/.test(dbRaw)) {
   throw new Error(`REDIS_DB invalide ("${dbRaw}") : un entier est attendu, ex. REDIS_DB=1`);
 }

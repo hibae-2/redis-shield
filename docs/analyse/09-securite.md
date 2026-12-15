@@ -77,9 +77,9 @@ Contre-exemple **[THÉORIE]** : `GET` puis `SET valeur+1` depuis Node → deux r
     `crypto.timingSafeEqual` ;
   - mot de passe en clair dans `.env` (compte fictif, acceptable ; en production : hash bcrypt/argon2) ;
   - Redis : utilisateur `default` **sans mot de passe** dans la VM (audit point 3) → **[PRÉVU]** ACL ;
-  - **`REDIS_DB` absent ⇒ base 0** : `redisClient.js:21` (`?? '0'`). Sans `.env`, le serveur écrirait
-    en base 0. `demo_reset.js` se protège (refus si `db !== 1`), mais pas le serveur.
-    **[AMÉLIORATION]** refuser de démarrer si `REDIS_DB` est absent, ou défaut `1`.
+  - **[CORRIGÉ]** `REDIS_DB` absent ou vide ⇒ **base 1** par défaut + avertissement console
+    (`redisClient.js:21-31`). Avant la correction, le code prenait la base 0. `demo_reset.js` refuse
+    en plus de tourner si `db !== 1`.
 
 ## 9.7 Risques liés aux erreurs Redis
 

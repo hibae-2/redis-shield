@@ -140,7 +140,7 @@ code.** `.env` est exclu de Git par `.gitignore` ; seul `.env.example` (sans sec
 | `REDIS_HOST` | `127.0.0.1` | Adresse de Redis |
 | `REDIS_PORT` | `6379` | Port de Redis |
 | `REDIS_PASSWORD` | *(vide)* | Mot de passe Redis (`requirepass`) ; vide = pas de mot de passe |
-| `REDIS_DB` | `1` | Numéro de base Redis dédiée au projet (voir ci-dessous) |
+| `REDIS_DB` | `1` | Numéro de base Redis dédiée au projet ; absent ou vide → base 1 + avertissement (voir ci-dessous) |
 | `RATE_LIMIT_DEFAULT` | `30` | Limite d'une route sans règle dans `rules:routes` |
 | `RATE_LIMIT_WINDOW` | `60` | Durée de la fenêtre, en secondes |
 | `RATE_LIMIT_ALGORITHM` | `fixed` | `fixed` (fenêtre fixe) ou `sliding` (fenêtre glissante) |
@@ -155,6 +155,9 @@ Redis Shield travaille dans la **base 1** : ses opérations (dont le reset par `
 peuvent jamais toucher aux autres bases. ioredis envoie `SELECT 1` à chaque connexion et reconnexion.
 Une valeur non entière de `REDIS_DB` empêche le serveur de démarrer (plutôt que d'écrire dans la
 mauvaise base).
+Si `REDIS_DB` est **absent ou vide** (fichier `.env` oublié), le serveur utilise la **base 1 par
+défaut** — jamais la base 0 — et affiche au démarrage :
+`[Redis] REDIS_DB absent du .env : base 1 utilisée par défaut (jamais la base 0).`
 
 ---
 
