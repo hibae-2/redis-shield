@@ -125,8 +125,7 @@ Format de chaque fiche :
 | `PUT /rules` | 211-235 | `ROUTE_REGEX.test`, `parseLimit`, `setRule`, `getAllRules` | `HSET`, `HGETALL` | 400 si route/limite invalides |
 | gestionnaire d'erreurs `(err,req,res,next)` | 242-245 | — | — | 503 `Redis indisponible ou erreur Redis` |
 
-**Incohérence mineure** : le commentaire `adminRoutes.js:189` dit « une des 3 valeurs » alors que
-`RESET_SCOPES` (l. 185) en contient 5.
+**Corrigé** : le commentaire `adminRoutes.js:189` parle maintenant des 5 valeurs de `RESET_SCOPES`.
 
 ---
 

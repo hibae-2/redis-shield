@@ -5,7 +5,7 @@
 // du serveur Express, qui exécute les commandes Redis.
 //
 //  - Polling (toutes les 2 s, 1 s pendant un test) : health, stats, clients, règles,
-//    journal (LRANGE log:requests), timeline (HMGET stats:sec:*).
+//    journal (LRANGE log:real / log:test), timeline (HMGET stats:sec:*).
 //  - Temps réel : EventSource sur /admin/events (Server-Sent Events) ; le serveur y relaie
 //    les messages Redis du canal "alerts" (PUBLISH à chaque 429 → SUBSCRIBE côté serveur).
 //  - Scénarios : POST /admin/run/:scenario lance un script Python et renvoie son résultat.
@@ -207,7 +207,7 @@ function setFlowRunning(running, caption) {
 }
 
 // ------------------------------------------------------------
-// Filtre « Trafic » : réel (par défaut) / tests / tout
+// Filtre « Trafic » : réel / tests / tout (par défaut)
 // ------------------------------------------------------------
 // Le serveur classe chaque requête : "test" si elle porte le header X-Traffic-Source: test
 // (scripts tests/*.py), "real" sinon. Le filtre s'applique aux cartes, au graphique,
@@ -531,7 +531,7 @@ function renderResult(r) {
 }
 
 // ------------------------------------------------------------
-// 6 + 9. Journal (List log:requests) et inspecteur Redis
+// 6 + 9. Journal (Lists log:real / log:test) et inspecteur Redis
 // ------------------------------------------------------------
 let journal = [];
 let selectedId = null; // entrée affichée dans l'inspecteur (null = la plus récente)
@@ -745,7 +745,7 @@ function renderTimeline(data) {
   const total = data.points.reduce((t, p) => t + p.allowed + p.blocked, 0);
   $('chart-caption').textContent = `1 barre = ${data.bucketSeconds} s · ${total} requête(s) sur ${data.range / 60} min `
     + '· pipeline HMGET stats:sec:<seconde>';
-  // Étiquettes = heure de début de chaque barre, à l'heure locale du navigateur
+  // Étiquettes = heure de début de chaque barre, à l'heure du SERVEUR (formatHeure)
   chart.data.labels = data.points.map((p) => formatHeure(p.at));
   chart.data.datasets[0].data = data.points.map((p) => p.allowed);
   chart.data.datasets[1].data = data.points.map((p) => p.blocked);

@@ -171,9 +171,6 @@ lecture par plage. **Différence avec Pub/Sub** : voir chapitre 9.9.
 
 ---
 
-## 4.9 Ce que contient la documentation et qui est périmé
+## 4.9 Documentation de conformité
 
-`docs/conformite.md` (§ B1, l. 32-63) liste les commandes avec des **numéros de ligne anciens**
-(ex. `HINCRBY metricsService.js:39-41`, `LPUSH journalService.js:114-115`) et indique pour `stats:sec`
-une expiration « après 120 s » alors que le code utilise **960 s** (`metricsService.js:35`).
-À corriger avant de rendre le rapport.
+`docs/conformite.md` (§ B1) a été remis à jour : numéros de ligne vérifiés et TTL de `stats:sec:*` = **960 s**.

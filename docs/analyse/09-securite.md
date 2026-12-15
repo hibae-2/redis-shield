@@ -152,10 +152,6 @@ le serveur qui a un problème ».
 | Audit points 1, 3, 4, 5, 6, 7, 8, 9, 10 | **non faits** (seul le point 2, `TRUST_PROXY`, est fait) |
 | `docs/utilisation-ia.md` (demandé) | **absent** |
 | `docs/limites.md` « Sections à compléter » | non complétées |
+| `docs/conformite.md`, commentaires de `dashboard.js` / `index.html` / `adminRoutes.js` | **[CORRIGÉ]** numéros de ligne, TTL 960 s, anciennes clés |
 | `tests/demo_reset.py` | **[CORRIGÉ]** lit maintenant `stats['all']` et `/admin/logs?source=all` |
-| `docs/conformite.md` § B1 | numéros de ligne périmés ; TTL « 120 s » au lieu de **960 s** |
-| `dashboard.js:8, 534` | mentionnent `log:requests` (ancienne clé) |
-| `dashboard.js:748` | « heure locale du navigateur » → c'est l'heure du serveur |
-| `index.html:90` | « par défaut : trafic réel » → défaut **Tout** |
-| `adminRoutes.js:189` | « une des 3 valeurs » → 5 valeurs |
 | description du scénario `scenarioService.js:45` | « exactement 30 × 200 » suppose la limite par défaut (le script, lui, lit la vraie limite) |

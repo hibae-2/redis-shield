@@ -115,7 +115,7 @@ async function getTimeline(range = 60, source = 'real') {
       if (useReal) { allowed += ra || 0; blocked += rb || 0; }
       if (useTest) { allowed += ta || 0; blocked += tb || 0; }
     }
-    // Début de la barre en ISO UTC : le navigateur l'affiche à son heure locale
+    // Début de la barre en ISO UTC : le dashboard l'affiche à l'heure du SERVEUR (formatHeure)
     points.push({ at: new Date(start * 1000).toISOString(), allowed, blocked });
   }
   return { range, source, bucketSeconds, points };

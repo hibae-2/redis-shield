@@ -84,7 +84,7 @@ async function writeEntry(req, res) {
   const entry = {
     // Identifiant unique (sert au dashboard à reconnaître les nouvelles lignes)
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    // Heure en ISO 8601 UTC ("Z") : le navigateur l'affiche à SON heure locale
+    // Heure en ISO 8601 UTC ("Z") : le dashboard l'affiche à l'heure du SERVEUR (formatHeure)
     at: new Date().toISOString(),
     method: req.method,
     // URL tronquée : elle est écrite librement par le client

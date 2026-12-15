@@ -134,7 +134,7 @@ Le Redis installé par apt est configuré avec la persistance **RDB** (`CONFIG G
 Redis **sauvegarde ses données sur disque** (`/var/lib/redis/dump.rdb`) avant de s'arrêter, et
 les recharge au démarrage. Conséquences pour la procédure A :
 
-- les **règles** `rules:routes` et les **statistiques** `stats:global` survivent à la panne ;
+- les **règles** `rules:routes` et les **statistiques** `stats:real` / `stats:test` survivent à la panne ;
 - les **compteurs** reprennent là où ils en étaient : l'expiration est stockée comme une date absolue,
   donc une clé dont le TTL est écoulé pendant la panne est supprimée au rechargement, les autres
   gardent leur TTL restant ;

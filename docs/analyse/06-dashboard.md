@@ -191,10 +191,9 @@ Les requêtes servies en **Fail-Open** ne sont **pas** comptées (Redis indispon
 
 ---
 
-## 6.5 Incohérences trouvées dans le dashboard (commentaires périmés, sans effet sur le fonctionnement)
+## 6.5 Commentaires périmés — corrigés
 
-- `dashboard.js:8` et `:534` parlent encore de `log:requests` (aujourd'hui `log:real` / `log:test`).
-- `dashboard.js:748` dit « heure locale du navigateur » alors que `formatHeure` affiche l'heure du serveur.
-- `index.html:90` : « par défaut : trafic réel » alors que le défaut est **Tout**.
-- `index.html:170` : texte initial `HGETALL stats:real` (remplacé au chargement par `applySourceLabels`).
-- Le dashboard dépend d'Internet pour Chart.js (CDN) ; sans réseau, message `#chart-fallback`.
+Les commentaires qui parlaient de l'ancienne clé `log:requests`, de « l'heure locale du navigateur » et
+du filtre « Réel par défaut » ont été mis à jour (`dashboard.js`, `index.html`, `journalService.js`,
+`metricsService.js`). Reste une dépendance : Chart.js vient d'un CDN (sans réseau, message
+`#chart-fallback`).

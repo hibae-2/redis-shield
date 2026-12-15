@@ -186,7 +186,7 @@ const RESET_SCOPES = ['all', 'counters', 'stats', 'real', 'test'];
 
 router.post('/reset', async (req, res) => {
   const scope = req.query.scope === undefined ? 'all' : req.query.scope;
-  // Validation : scope doit être une des 3 valeurs autorisées
+  // Validation : scope doit être une des 5 valeurs autorisées (RESET_SCOPES)
   if (typeof scope !== 'string' || !RESET_SCOPES.includes(scope)) {
     return res.status(400).json({ error: 'Paramètre scope invalide', allowed: RESET_SCOPES });
   }

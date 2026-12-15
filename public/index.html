@@ -87,7 +87,7 @@
             <span id="redis-status">Redis : …</span>
           </div>
           <label class="small muted">Trafic</label>
-          <!-- Filtre de source : cartes, graphique, journal et inspecteur (par défaut : trafic réel) -->
+          <!-- Filtre de source : cartes, graphique, journal et inspecteur (par défaut : Tout = réel + tests) -->
           <div class="segmented" role="group" aria-label="Source du trafic affiché">
             <button type="button" data-source="real" title="Requêtes SANS le header X-Traffic-Source: test">Réel</button>
             <button type="button" data-source="test" title="Requêtes des scripts tests/*.py (header X-Traffic-Source: test)">Tests</button>
@@ -167,7 +167,7 @@
       <div class="card">
         <div class="card-label"><svg class="icon"><use href="#i-activity"/></svg> Total</div>
         <div class="card-value" id="stat-total">0</div>
-        <div class="card-sub" id="stat-key">HGETALL stats:real</div>
+        <div class="card-sub" id="stat-key">stats:real + stats:test</div>
       </div>
       <div class="card accent-ok">
         <div class="card-label"><svg class="icon"><use href="#i-check"/></svg> Acceptées (200)</div>
