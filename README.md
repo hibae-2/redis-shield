@@ -51,6 +51,58 @@ en cas de dépassement, et laisse Redis **réinitialiser automatiquement** les c
 
 ---
 
+## Démarrage rapide
+
+Pour lancer le projet en 5 minutes sur Ubuntu (détails et explications dans les sections suivantes) :
+
+```bash
+# 1. Prérequis : Redis, Node.js 18+ (22 testé), Python 3
+sudo apt update
+sudo apt install -y redis-server python3-venv
+sudo systemctl enable --now redis-server
+redis-cli ping                                   # → PONG
+
+# 2. Récupérer le projet et installer les dépendances
+git clone https://github.com/hibae-2/redis-shield.git
+cd redis-shield
+npm install
+cp .env.example .env                             # configuration locale (valeurs par défaut suffisantes)
+
+# 3. Initialiser les règles dans Redis (base 1)
+npm run init-redis
+
+# 4. Lancer le serveur
+npm start                                        # ou : npm run dev (redémarrage automatique)
+```
+
+Ouvrir ensuite **http://localhost:3000** (dashboard) ou tester l'API :
+
+```bash
+curl -i localhost:3000/api/products              # 200 + headers X-RateLimit-*
+```
+
+Pour les tests Python, dans un second terminal (le serveur doit tourner) :
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r tests/requirements.txt
+python3 tests/burst.py                           # 30 × 200 puis 70 × 429
+```
+
+Les scénarios peuvent aussi être lancés depuis le dashboard (zone « Scénarios de test »), à
+condition que le venv `.venv` existe. Avant une démonstration : `npm run demo:reset`.
+
+| Commande | Rôle |
+|---|---|
+| `npm start` | Lance le serveur sur le port `PORT` (3000) |
+| `npm run dev` | Idem, avec redémarrage à chaque modification de `src/` |
+| `npm run init-redis` | Remet les règles par défaut dans `rules:routes` |
+| `npm run demo:reset` | Remet la base 1 à l'état d'une installation neuve |
+| `bash tests/panne_demo.sh` | Test de panne automatique (Fail-Open) |
+
+---
+
 ## Sommaire
 
 1. [Prérequis](#1-prérequis-vm-ubuntu-2604-sous-vmware-workstation-sans-docker)
@@ -121,7 +173,7 @@ sudo apt install -y python3-requests
 ## 2. Installation
 
 ```bash
-git clone <url-du-depot> redis-shield
+git clone https://github.com/hibae-2/redis-shield.git
 cd redis-shield
 npm install                    # installe express, ioredis, dotenv
 cp .env.example .env           # crée la configuration locale (jamais versionnée)
@@ -542,7 +594,9 @@ redis-shield/
 │   ├── index.html                         dashboard (structure + icônes SVG)
 │   ├── style.css                          style classique (barre latérale, thème clair), responsive
 │   └── dashboard.js                       polling, SSE, scénarios, Chart.js, rendu (textContent)
-├── scripts/init_redis.js                  initialisation des règles par défaut
+├── scripts/
+│   ├── init_redis.js                      initialisation des règles par défaut
+│   └── demo_reset.js                      remise à zéro avant une démo (npm run demo:reset)
 ├── tests/
 │   ├── common.py                          fonctions partagées (couleurs, reset, verdict)
 │   ├── normal.py  burst.py  reset.py  multi_clients.py  bruteforce.py  frontiere.py  proxy.py  donnees_dashboard.py  demo_reset.py
@@ -552,8 +606,10 @@ redis-shield/
 │   ├── redis-keys.md                      modèle de données Redis
 │   ├── test-panne.md                      procédure et résultats du test de panne
 │   ├── conformite.md                      checklist des exigences
+│   ├── audit.md                           audit de sécurité et de conformité
+│   ├── limites.md                         limites connues
 │   ├── rapport-brouillon.md               brouillon du rapport technique
-│   └── soutenance.md                      plan des diapositives, démonstration, questions
+│   └── analyse/                           analyse technique complète (11 chapitres)
 ├── .env.example                           modèle de configuration (sans secret)
 ├── .gitignore                             exclut .env, node_modules, .venv
 ├── package.json / package-lock.json
